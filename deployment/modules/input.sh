@@ -37,10 +37,10 @@ collect_input(){
     done
     section '02 / 03' "SERVER CONFIGURATION  /  $PROFILE_NAME"
     hint 'Enter accepts the value in brackets.'
-    hint 'SSH source: your IPv4 or any for public access.'
+    hint 'SSH: Enter allows any source. Type your IPv4 to restrict.'
     echo
     prompt port 'Current SSH port' "${CURRENT_PORT:-22}"; SSH_PORT=$REPLY
-    prompt admin 'SSH source IPv4 or any' "${CURRENT_IP:-any}"; ADMIN_IP=$REPLY
+    prompt admin 'SSH source IPv4 or any' "any"; ADMIN_IP=$REPLY
     prompt ip 'Panel source IPv4'; PANEL_IP=$REPLY
     while :; do
         prompt port 'Node API port' 2222; NODE_PORT=$REPLY
