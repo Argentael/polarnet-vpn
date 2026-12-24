@@ -23,6 +23,6 @@ services:
     logging:
       driver: local
 YAML
-    docker compose config --quiet
-    docker compose up -d
+    docker compose -f compose.yaml config --quiet
+    docker compose -f compose.yaml up -d
 }

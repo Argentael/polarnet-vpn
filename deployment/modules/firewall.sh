@@ -21,6 +21,7 @@ check_ufw(){
     grep -qx 'IPV6=yes' /etc/default/ufw || die 'Enable UFW IPv6 support first'
 }
 configure_firewall(){
+    apt-get install -y ufw
     check_ufw
     ufw default deny incoming
     ufw default allow outgoing
@@ -32,9 +33,11 @@ configure_firewall(){
     echo 'Open a SECOND SSH connection now. Keep this terminal open.'
     if ! read -rt 150 -p 'After successful login type YES within 150s: ' answer || [[ $answer != YES ]]; then
         ufw disable
+        systemctl stop "$timer.timer" || :
         die 'Stopped before node startup. UFW rules remain inactive.'
     fi
+    systemctl is-active --quiet "$timer.timer" || die 'Rollback timer expired'
     systemctl stop "$timer.timer"
-    [[ $(systemctl show "$timer.service" -p ActiveState --value) != active ]] || die 'Rollback started'
+    if systemctl is-active --quiet "$timer.service"; then die 'Rollback started'; fi
     [[ $(ufw status) == 'Status: active'* ]] || die 'UFW inactive'
 }
