@@ -1,0 +1,2 @@
+PROFILE_NAME='EU Exit'
+VPN_SOURCE=bridge

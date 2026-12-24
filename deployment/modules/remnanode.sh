@@ -1,0 +1,28 @@
+read_secret(){
+    unset node_secret
+    read -rsp 'Paste SECRET_KEY value from Panel without quotes: ' node_secret || die 'Missing secret'
+    echo
+    [[ $node_secret =~ ^[a-zA-Z0-9_+/=-]{32,}$ ]] || die 'Expected a Base64 secret, value only'
+}
+deploy_node(){
+    mkdir -m 700 /opt/remnanode
+    cd /opt/remnanode
+    (umask 077; printf 'NODE_PORT=%s\nSECRET_KEY=%s\n' "$NODE_PORT" "$node_secret" > .env)
+    unset node_secret
+    cat > compose.yaml <<'YAML'
+services:
+  remnanode:
+    image: remnawave/node:latest
+    container_name: remnanode
+    hostname: remnanode
+    restart: always
+    network_mode: host
+    env_file: .env
+    volumes:
+      - /var/log/remnanode:/var/log/remnanode
+    logging:
+      driver: local
+YAML
+    docker compose config --quiet
+    docker compose up -d
+}

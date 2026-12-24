@@ -1,0 +1,2 @@
+PROFILE_NAME='RU Bridge'
+VPN_SOURCE=any
