@@ -1,4 +1,5 @@
 configure_fail2ban(){
+    apt-get install -y fail2ban python3-systemd
     cat > /etc/fail2ban/jail.d/99-polarnet.local <<JAIL
 [sshd]
 enabled = true
