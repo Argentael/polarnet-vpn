@@ -31,6 +31,27 @@ LOGO
     fi
     printf '%s\n  %sNODE INSTALLER%s   v%s    %s[ %s ]%s\n' "$reset" "$bold" "$reset" "$POLARNET_VERSION" "$color" "$mode" "$reset"
 }
+installation_plan(){
+    section 'PLAN' 'INSTALLATION PLAN'
+    printf '  %sBefore profile selection%s\n' "$cyan" "$reset"
+    hint 'Ubuntu package index and optional system upgrade'
+    hint 'Base tools: curl, wget, nano, jq, htop, sudo,'
+    hint 'zip, unzip, GnuPG, certificates and system utilities'
+    hint 'Stop here if Ubuntu requires a reboot.'
+    printf '\n  %sAfter profile and firewall confirmation%s\n' "$cyan" "$reset"
+    hint '01  Swap 2 GiB if absent on supported filesystems'
+    hint '02  TCP BBR + FQ if supported'
+    hint '03  Docker Engine, Compose and node image'
+    hint '04  UFW rules and a second SSH login check'
+    hint '05  Fail2ban for SSH'
+    hint '06  Remnawave Node (Panel SECRET_KEY required)'
+    hint '07  Local diagnostics'
+    echo
+    hint 'SSH daemon and Xray routing stay unchanged.'
+    if [[ $apply == yes ]]; then
+        hint 'Cancelling at the profile menu keeps package changes.'
+    fi
+}
 menu(){
     section '01 / 03' 'SELECT DEPLOYMENT PROFILE'
     printf '\n  %s[1]%s  %-14s %sPublic VPN entry%s\n' "$cyan" "$reset" 'RU Bridge' "$gray" "$reset"

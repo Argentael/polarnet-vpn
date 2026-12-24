@@ -31,7 +31,6 @@ prepare_system(){
         alert 'Reboot required. Reconnect and run --apply again before node setup.'
         exit 2
     fi
-    configure_swap
 }
 configure_swap(){
     local path=/swapfile
