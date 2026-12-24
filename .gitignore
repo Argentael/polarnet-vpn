@@ -1,0 +1,75 @@
+# ==============================
+# POLARNET - Git Ignore
+# ==============================
+
+# Environment variables
+.env
+.env.*
+!.env.example
+!.env.*.example
+
+# Secrets and credentials
+secrets/
+credentials/
+*.secret
+*.token
+
+# Private keys and certificates
+id_rsa
+id_ed25519
+*.pem
+*.p12
+*.pfx
+*.key
+
+# Database files and backups
+*.sqlite
+*.sqlite3
+*.db
+*.dump
+*.bak
+backups/
+*.backup
+
+# Logs
+*.log
+logs/
+
+# Local configuration overrides
+*.local
+*.local.yml
+*.local.yaml
+*.local.json
+docker-compose.override.yml
+
+# Temporary files
+*.tmp
+*.temp
+*.swp
+*.swo
+*~
+
+# Operating system
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# IDE
+.idea/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Node.js
+node_modules/
+npm-debug.log*
+
+# Build artifacts
+dist/
+build/
