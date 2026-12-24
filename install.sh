@@ -2,12 +2,12 @@
 set +x
 set -Eeuo pipefail
 export LC_ALL=C
-readonly POLARNET_VERSION=0.2.3
+readonly POLARNET_VERSION=0.3.0
 die(){ printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 ask(){ local answer; read -rp "$1 [y/N] " answer && [[ $answer =~ ^([Yy]|[Yy][Ee][Ss])$ ]]; }
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 cd "$ROOT"
-for module in ui input system network docker ssh firewall fail2ban remnanode diagnostics; do
+for module in ui caddy input system network docker ssh firewall fail2ban remnanode diagnostics; do
     source "./deployment/modules/$module.sh"
 done
 [[ $# -le 1 ]] || die 'Use --dry-run or --apply'
@@ -31,12 +31,14 @@ fi
 collect_input
 section '03 / 03' "REVIEW  /  $PROFILE_NAME"
 preview_firewall
+if [[ -n $SITE_DOMAIN ]]; then site_preview; fi
 if [[ $apply == no ]]; then
     ok 'Preview complete. No system changes made.'
     exit 0
 fi
 check_ssh
 ask '  Deploy this profile with the firewall rules above?' || exit 0
+if [[ -n $SITE_DOMAIN ]]; then check_site; fi
 run_step 01 'Swap configuration' configure_swap
 run_step 02 'Network tuning' configure_network
 run_step 03 'Docker Engine & Compose' install_docker

@@ -17,6 +17,7 @@ prompt(){
         read -r REPLY || die 'Input ended'
         REPLY=${REPLY:-$default}
         case $kind in
+            domain) REPLY=${REPLY,,}; if valid_domain "$REPLY"; then return; fi ;;
             ip) if ipv4 "$REPLY"; then return; fi ;;
             admin) if [[ $REPLY == any ]] || ipv4 "$REPLY"; then return; fi ;;
             port) if [[ $REPLY =~ ^[1-9][0-9]{0,4}$ ]] && ((REPLY<=65535)); then return; fi ;;
@@ -25,6 +26,7 @@ prompt(){
     done
 }
 collect_input(){
+    SITE_DOMAIN=
     menu
     while :; do
         read -rp "  ${purple}>${reset} Select profile: " choice || die 'Input ended'
@@ -42,9 +44,18 @@ collect_input(){
     prompt port 'Current SSH port' "${CURRENT_PORT:-22}"; SSH_PORT=$REPLY
     prompt admin 'SSH source IPv4 or any' "any"; ADMIN_IP=$REPLY
     prompt ip 'Panel source IPv4'; PANEL_IP=$REPLY
+    if [[ $choice == 1 ]]; then
+        hint 'Self-steal: point the domain A record here. Reserve TCP 80 and local 9443.'
+        prompt domain 'Bridge domain'; SITE_DOMAIN=$REPLY
+        [[ $SSH_PORT != 80 && $SSH_PORT != 9443 ]] || die 'SSH conflicts with Caddy'
+    fi
     while :; do
         prompt port 'Node API port' 2222; NODE_PORT=$REPLY
         prompt port 'VPN TCP port' 443; VPN_PORT=$REPLY
+        if [[ -n $SITE_DOMAIN && :$NODE_PORT:$VPN_PORT: =~ :(80|9443): ]]; then
+            alert 'TCP 80 and 9443 are reserved for Caddy.'
+            continue
+        fi
         if [[ $NODE_PORT != "$SSH_PORT" && $VPN_PORT != "$SSH_PORT" && $VPN_PORT != "$NODE_PORT" ]]; then break; fi
         alert 'Ports must differ.'
     done

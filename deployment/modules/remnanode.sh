@@ -23,6 +23,10 @@ services:
     logging:
       driver: local
 YAML
+    if [[ -n $SITE_DOMAIN ]]; then
+        write_site
+        docker compose -f compose.yaml run --rm --no-deps caddy caddy validate --config /etc/caddy/Caddyfile
+    fi
     docker compose -f compose.yaml config --quiet
     docker compose -f compose.yaml up -d
 }

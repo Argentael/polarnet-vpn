@@ -45,6 +45,7 @@ installation_plan(){
     hint '04  UFW rules and a second SSH login check'
     hint '05  Fail2ban for SSH'
     hint '06  Remnawave Node (Panel SECRET_KEY required)'
+    hint '    RU only: Caddy, HTTPS and a static page'
     hint '07  Local diagnostics'
     echo
     hint 'SSH daemon and Xray routing stay unchanged.'

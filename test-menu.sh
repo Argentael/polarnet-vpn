@@ -2,7 +2,7 @@
 set -eu
 cd "$(dirname "$0")"
 for f in *.sh deployment/*/*.sh; do bash -n "$f"; done
-ru=$(printf '1\n\n\n192.0.2.10\n\n\n' | bash install.sh)
+ru=$(printf '1\n\n\n192.0.2.10\nru.example.com\n\n\n' | bash install.sh)
 echo "$ru"
 grep -Eq '443/tcp +any +POLARNET RU' <<< "$ru"
 eu=$(printf '2\n99999\n22\n192.0.2.1\n256.0.0.1\n192.0.2.2\n22\n443\n3333\n8443\n192.0.2.3\n' | bash install.sh --dry-run 2>&1)
@@ -11,4 +11,11 @@ for expected in 'Invalid port' 'Invalid ip' 'Ports must differ' '8443/tcp +192.0
 printf '0\n' | bash install.sh
 if bash install.sh --invalid 2>/dev/null; then exit 1; fi
 if bash install.sh </dev/null 2>/dev/null; then exit 1; fi
+grep -q '80/tcp .*Caddy' <<< "$ru"
+grep -q '127.0.0.1:9443' <<< "$ru"
+if grep -Eq '80/tcp|127.0.0.1:9443' <<< "$eu"; then exit 1; fi
+retry=$(printf '1\n\n\n192.0.2.10\nhttps://bad\nRU.example.com\n80\n443\n2222\n9443\n2222\n443\n' | bash install.sh 2>&1)
+grep -q 'Invalid domain' <<< "$retry"
+grep -q 'ru.example.com' <<< "$retry"
+[[ $(grep -c 'reserved for Caddy' <<< "$retry") == 2 ]]
 echo 'Menu tests passed'

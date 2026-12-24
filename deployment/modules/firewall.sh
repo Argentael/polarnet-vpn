@@ -2,6 +2,7 @@ rules(){
     "$1" "$ADMIN_IP" "$SSH_PORT" 'POLARNET SSH'
     "$1" "$PANEL_IP" "$NODE_PORT" 'POLARNET Panel API'
     "$1" "$VPN_SOURCE" "$VPN_PORT" "POLARNET $PROFILE_NAME"
+    if [[ -n ${SITE_DOMAIN:-} ]]; then "$1" any 80 'POLARNET Caddy HTTP'; fi
 }
 show_rule(){ printf '  %-10s %-17s %s\n' "$2/tcp" "$1" "$3"; }
 preview_firewall(){

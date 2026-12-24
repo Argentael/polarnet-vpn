@@ -21,4 +21,5 @@ REPO
     containers=$(docker ps -aq)
     [[ -z $containers ]] || die 'Existing containers detected'
     docker pull remnawave/node:latest
+    if [[ -n $SITE_DOMAIN ]]; then docker pull caddy:2.11.4; fi
 }
