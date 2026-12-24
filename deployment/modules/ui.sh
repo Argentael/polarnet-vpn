@@ -29,7 +29,7 @@ LOGO
     else
         printf '  P O L A R N E T\n'
     fi
-    printf '%s\n  %sNODE INSTALLER%s   v%s    %s[ %s ]%s\n' "$reset" "$bold" "$reset" "$VERSION" "$color" "$mode" "$reset"
+    printf '%s\n  %sNODE INSTALLER%s   v%s    %s[ %s ]%s\n' "$reset" "$bold" "$reset" "$POLARNET_VERSION" "$color" "$mode" "$reset"
 }
 menu(){
     section '01 / 03' 'SELECT DEPLOYMENT PROFILE'

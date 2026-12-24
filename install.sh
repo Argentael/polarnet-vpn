@@ -2,7 +2,7 @@
 set +x
 set -Eeuo pipefail
 export LC_ALL=C
-readonly VERSION=0.2.2
+readonly POLARNET_VERSION=0.2.2
 die(){ printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 ask(){ local answer; read -rp "$1 [y/N] " answer && [[ $answer =~ ^([Yy]|[Yy][Ee][Ss])$ ]]; }
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)

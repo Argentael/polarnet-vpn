@@ -3,6 +3,12 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 source deployment/modules/system.sh
+# Load the installer version alongside the OS fields just as preflight does.
+(
+    source <(grep "^readonly POLARNET_VERSION=" install.sh)
+    source /etc/os-release
+    [[ -n $POLARNET_VERSION && -n $ID ]]
+)
 source deployment/modules/ssh.sh
 source deployment/modules/firewall.sh
 tmp=$(mktemp -d)
