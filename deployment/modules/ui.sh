@@ -15,7 +15,7 @@ hint(){ printf '  %s%s%s\n' "$gray" "$1" "$reset"; }
 alert(){ printf '  %s[!] %s%s\n' "$red" "$1" "$reset" >&2; }
 ok(){ printf '  %s[+]%s %s\n' "$green" "$reset" "$1"; }
 banner(){
-    local mode='PREVIEW' color=$cyan
+    local mode=${1:-PREVIEW} color=$cyan
     if [[ $apply == yes ]]; then mode='LIVE INSTALL'; color=$red; fi
     printf '\n%s' "$purple"
     if (( ${COLUMNS:-80} >= 56 )); then
@@ -64,4 +64,28 @@ run_step(){
     section "$1 / 07" "$2"
     "$3"
     ok "$2 complete"
+}
+
+main_menu(){
+    banner 'MAIN MENU'
+    section '01' 'SERVER'
+    printf '  [1]  Preview installation\n  [2]  Install on fresh VPS\n  [3]  Resume installation\n  [4]  Run diagnostics\n'
+    section '02' 'REMNAWAVE PANEL'
+    printf '  [5]  Register one node with an existing profile\n  [6]  Create new RU Bridge + new EU Exit\n  [7]  Add new RU Bridge to an existing EU Exit\n\n'
+    hint '[0]  Exit'
+    while read -rp '  Select action > ' choice; do
+        case $choice in
+            0) exit 0 ;;
+            1) choice=--dry-run ;;
+            2) choice=--apply ;;
+            3) choice=--resume ;;
+            4) choice=--check ;;
+            5) choice=--register ;;
+            6) choice=--pair ;;
+            7) choice=--attach ;;
+            *) alert 'Choose 0..7'; continue ;;
+        esac
+        return 0
+    done
+    exit 1
 }

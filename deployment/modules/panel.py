@@ -57,6 +57,12 @@ class Panel:
             require(reply.status in (200, 201),
                     f"/api/{route} HTTP {reply.status}. Check panel URL, token scopes and input.")
             return json.loads(reply.read(16 * 1024 * 1024))["response"]
+        except ssl.SSLError:
+            raise Problem("Panel TLS failed. Check certificate and URL.") from None
+        except (OSError, http.client.HTTPException):
+            raise Problem(f"Panel connection failed at /api/{route}. Check DNS and HTTPS.") from None
+        except (ValueError, KeyError, TypeError):
+            raise Problem(f"Expected a JSON response from /api/{route}. Check reverse proxy.") from None
         finally:
             connection.close()
 
@@ -163,7 +169,10 @@ def resolve(domain):
     require(len(domain) <= 253 and re.fullmatch(
         r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", domain),
         "Enter a DNS name without scheme or port")
-    ips = set(socket.gethostbyname_ex(domain)[2])
+    try:
+        ips = set(socket.gethostbyname_ex(domain)[2])
+    except socket.gaierror:
+        raise Problem(f"Cannot resolve {domain}. Check its DNS A record.") from None
     require(len(ips) == 1, "Use a single A record for " + domain)
     return str(ipaddress.IPv4Address(ips.pop()))
 
@@ -211,7 +220,7 @@ def enroll(api, site, port, ports):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["key", "register", "pair"])
+    parser.add_argument("action", choices=["key", "register", "pair", "attach"])
     parser.add_argument("origin")
     parser.add_argument("--site", default="")
     parser.add_argument("--port", type=int)
@@ -219,12 +228,12 @@ def main():
     args = parser.parse_args()
     with open(3, encoding="ascii") as source:
         api = Panel(args.origin, source.readline().strip())
-    if args.action == "pair":
+    if args.action in ("pair", "attach"):
         from pathlib import Path
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         sys.modules.setdefault("panel", sys.modules[__name__])
         from pair import provision
-        provision(api)
+        provision(api, attach=args.action == "attach")
     elif args.action == "key":
         require(not sys.stdout.isatty(), "Secret output must be captured")
         key = api.request("keygen")["secretKey"]
@@ -242,5 +251,9 @@ if __name__ == "__main__":
         sys.exit("  [!] " + str(error))
     except (KeyboardInterrupt, EOFError):
         sys.exit("  Cancelled. Check Panel before retrying.")
-    except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError, AttributeError):
+    except (KeyError, TypeError, AttributeError, IndexError):
+        sys.exit("  [!] Unexpected Panel or template fields. Check profile format and API version.")
+    except ValueError:
+        sys.exit("  [!] Invalid number, address or UUID. Check input and template.")
+    except (OSError, http.client.HTTPException):
         sys.exit("  [!] Check HTTPS, network, input and Panel API schema. No automatic retry.")

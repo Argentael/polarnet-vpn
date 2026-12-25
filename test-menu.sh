@@ -21,4 +21,17 @@ grep -q 'ru.example.com' <<< "$retry"
 grep -q '8443/tcp .*RU Local' <<< "$ru"
 grep -q 'LOCAL port conflicts' <<< "$retry"
 if sh install.sh > /dev/null 2>&1; then exit 1; fi
+for action in --pair --attach; do
+    if output=$(env -u apply bash install.sh "$action" </dev/null 2>&1); then exit 1; fi
+    grep -q 'PANEL SETUP' <<< "$output"
+    grep -q 'Missing address' <<< "$output"
+done
+if command -v script >/dev/null && [[ $(uname) == Linux ]]; then
+    for option in 6 7; do
+        output=$(printf '%s\ninvalid\n' "$option" | script -qec 'bash install.sh' /dev/null || :)
+        grep -q 'MAIN MENU' <<< "$output"
+        grep -q 'PANEL SETUP' <<< "$output"
+        grep -q 'Expected https' <<< "$output"
+    done
+fi
 echo 'Menu tests passed'

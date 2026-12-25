@@ -39,19 +39,64 @@ def rotate(inbound, network, tag):
     return reality, public, sid
 
 
-def build(bridge, exit_config, ru, eu, num):
+def choose_exit(api, templates):
+    candidates = []
+    profiles = {p["uuid"]: p for p in templates}
+    for node in api.request("nodes"):
+        active = node.get("configProfile") or {}
+        profile = profiles.get(active.get("activeConfigProfileUuid"))
+        if not profile or not node["isConnected"] or node.get("isDisabled"):
+            continue
+        incoming = profile["config"].get("inbounds", [])
+        if len(incoming) != 1:
+            continue
+        inbound = incoming[0]
+        stream = inbound.get("streamSettings", {})
+        if (inbound.get("protocol") == "vless" and stream.get("network") == "xhttp"
+                and stream.get("security") == "reality" and any(
+                    row["tag"] == inbound["tag"] for row in active["activeInbounds"])):
+            candidates.append((node, profile))
+    return select(candidates, "Online XHTTP exit", lambda pair:
+                  f"{pair[0]['name']} / {pair[0]['address']} / {pair[1]['name']}")[0]
+
+
+def check_link(server, stream, eu, ip, inbound):
+    require(server["address"].lower() in (eu, ip) and server["port"] == inbound["port"],
+            "Choose a working RU template already using this exit address and port")
+    dest = inbound["streamSettings"]
+    reality = dest["realitySettings"]
+    client = stream["realitySettings"]
+    require(client.get("serverName") in reality["serverNames"]
+            and client.get("shortId", "") in reality["shortIds"]
+            and stream["xhttpSettings"]["path"] == dest["xhttpSettings"]["path"],
+            "Exit SNI, shortId or XHTTP path mismatch. Check the RU template.")
+    try:
+        import cryptography
+    except ImportError:
+        raise Problem("Install python3-cryptography on this machine first") from None
+    from base64 import urlsafe_b64decode
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+    key = X25519PrivateKey.from_private_bytes(urlsafe_b64decode(reality["privateKey"] + "=="))
+    public = key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+    require(client.get("password", client.get("publicKey")) == urlsafe_b64encode(public).decode().rstrip("="),
+            "RU template uses a different exit key")
+
+
+def build(bridge, exit_config, ru, eu, num, existing_ip=None):
     bridge, exit_config = copy.deepcopy((bridge, exit_config))
     proxy, local, out = "PROXY-" + num, "LOCAL-" + num, "EXIT-" + num
     require(len(exit_config["inbounds"]) == 1 and len(bridge["inbounds"]) == 2,
             "Expected two RU inbounds and one exit inbound")
     inbound = exit_config["inbounds"][0]
-    old = inbound["tag"]
-    reality, public, sid = rotate(inbound, "xhttp", "EU-IN-" + num)
-    for rule in exit_config["routing"]["rules"]:
-        if "inboundTag" in rule:
-            require(rule["inboundTag"] == [old], "Unexpected exit route")
-            rule["inboundTag"] = [inbound["tag"]]
-    require(reality["serverNames"] and reality["target"], "Missing exit SNI or target")
+    if not existing_ip:
+        old = inbound["tag"]
+        reality, public, sid = rotate(inbound, "xhttp", "EU-IN-" + num)
+        for rule in exit_config["routing"]["rules"]:
+            if "inboundTag" in rule:
+                require(rule["inboundTag"] == [old], "Unexpected exit route")
+                rule["inboundTag"] = [inbound["tag"]]
+        require(reality["serverNames"] and reality["target"], "Missing exit SNI or target")
     require(all(v["protocol"] in ("freedom", "blackhole") for v in exit_config["outbounds"]),
             "Unexpected exit outbound")
     links = [v for v in bridge["outbounds"] if v["protocol"] == "vless"]
@@ -68,15 +113,18 @@ def build(bridge, exit_config, ru, eu, num):
     else:
         user = server = settings
     UUID(user["id"])
-    server.update(address=eu, port=inbound["port"])
     stream = link["streamSettings"]
     require(stream["network"] == "xhttp" and stream["security"] == "reality",
             "Expected XHTTP REALITY outbound")
-    source = inbound["streamSettings"]["xhttpSettings"]
-    stream["xhttpSettings"]["path"] = source["path"]
-    target = stream["realitySettings"]
-    target.pop("publicKey", None)
-    target.update(password=public, shortId=sid, serverName=reality["serverNames"][0])
+    if not existing_ip:
+        source = inbound["streamSettings"]["xhttpSettings"]
+        stream["xhttpSettings"]["path"] = source["path"]
+        target = stream["realitySettings"]
+        target.pop("publicKey", None)
+        target.update(password=public, shortId=sid, serverName=reality["serverNames"][0])
+    else:
+        check_link(server, stream, eu, existing_ip, inbound)
+    server.update(address=eu, port=inbound["port"])
     ports = {}
     rules = bridge["routing"]["rules"]
     for entry in bridge["inbounds"]:
@@ -116,24 +164,39 @@ def check_free(api, nodes, profiles, hosts, ips):
             "Host remark or address already registered")
 
 
-def provision(api):
+def provision(api, attach=False):
     ru = ask("Bridge domain (ru02.example.com)").lower()
     ips = [resolve(ru)]
     match = re.fullmatch(r"ru([0-9]{2,4})(\..+)", ru)
     num = ask("Pair number", match[1] if match else "").zfill(2)
     require(re.fullmatch("[0-9]{2,4}", num) and int(num), "Invalid pair number")
-    code = ask("Exit country code", "IT").upper()
-    require(re.fullmatch("[A-Z]{2}", code) and code != "RU", "Invalid exit country")
-    eu = ask("Exit domain", code.lower() + num + ru[ru.index("."):]).lower()
-    ips.append(resolve(eu))
-    require(ips[0] != ips[1], "Expected two distinct VPS addresses")
     templates = api.request("config-profiles")["configProfiles"]
+    if attach:
+        selected, exit_tpl = choose_exit(api, templates)
+        code = selected["countryCode"]
+        address = selected["address"].lower()
+        eu = ask("Exit domain", "" if re.fullmatch(r"[0-9.]+", address) else address).lower()
+    else:
+        code = ask("Exit country code", "IT").upper()
+        eu = ask("Exit domain", code.lower() + num + ru[ru.index("."):]).lower()
+    require(re.fullmatch("[A-Z]{2}", code) and code != "RU", "Invalid exit country")
+    exit_ip = resolve(eu)
+    require(ips[0] != exit_ip, "Expected two distinct VPS addresses")
+    if attach:
+        require(address in (eu, exit_ip), "Exit domain must match the selected node")
     bridge, = select(templates, "RU template", lambda p: p["name"])
-    exit_tpl, = select(templates, "Exit template", lambda p: p["name"])
-    b, e, endpoints = build(bridge["config"], exit_tpl["config"], ru, eu, num)
-    profiles = [dict(name="RU Bridge " + num, config=b), dict(name="EU Exit " + num, config=e)]
+    if not attach:
+        exit_tpl, = select(templates, "Exit template", lambda p: p["name"])
+    b, e, endpoints = build(bridge["config"], exit_tpl["config"], ru, eu, num,
+                            existing_ip=exit_ip if attach else None)
+    profiles = [dict(name="RU Bridge " + num, config=b)]
+    machines = [("RU", ru)]
+    if not attach:
+        profiles.append(dict(name="EU Exit " + num, config=e))
+        machines.append((code, eu))
+        ips.append(exit_ip)
     nodes = []
-    for country, address in (("RU", ru), (code, eu)):
+    for country, address in machines:
         port = int(ask(country + " API port", "2222"))
         require(1 <= port <= 65535, "Invalid API port")
         nodes.append(dict(name=f"{country}-Node-{num}", address=address, port=port, countryCode=country))
@@ -151,9 +214,12 @@ def provision(api):
         print("  Host", safe(host["remark"]), host["address"], host["port"])
     print("  Fresh REALITY keys. Reusing bridge service UUID and exit TLS target.")
     print("  Verify DNS, API access, VPN ports and exit firewall. Squads remain unchanged.")
-    if not yes("Create these six objects?"):
+    if attach:
+        print("  Existing exit unchanged:", safe(selected["name"]), eu, exit_ip)
+        print("  Allow", ips[0], "on exit TCP", e["inbounds"][0]["port"], "before testing.")
+    if not yes(f"Create {len(nodes) * 2 + 2} new objects?"):
         raise Problem("Cancelled before writing")
-    require([resolve(ru), resolve(eu)] == ips, "DNS changed")
+    require(resolve(ru) == ips[0] and resolve(eu) == exit_ip, "DNS changed")
     check_free(api, nodes, profiles, hosts, ips)
     print("  Partial failure: inspect Panel before retrying. No automatic deletion.")
     for profile, node in zip(profiles, nodes):
@@ -168,20 +234,21 @@ def provision(api):
         if node is nodes[0]:
             for host, (tag, _) in zip(hosts, endpoints):
                 host["inbound"] = dict(configProfileUuid=pid, configProfileInboundUuid=ids[tag])
+    created = []
     for node in reversed(nodes):
         print("  Creating", node["name"], flush=True)
         uid = str(UUID(api.request("nodes", node)["uuid"]))
         if node is nodes[0]:
             for host in hosts:
                 host["nodes"] = [uid]
-        node["uuid"] = uid
+        created.append(dict(node, uuid=uid))
     for host in hosts:
         print("  Creating host", safe(host["remark"]), flush=True)
         api.request("hosts", host)
     for _ in range(15):
-        pending = [n["name"] for n in nodes if not api.request("nodes/" + n["uuid"])["isConnected"]]
+        pending = [n["name"] for n in created if not api.request("nodes/" + n["uuid"])["isConnected"]]
         if not pending:
-            print("  Both nodes Online. Assign access manually before testing traffic.")
+            print("  New nodes Online. Assign access manually before testing traffic.")
             return
         time.sleep(3)
-    raise Problem("Created all six. Online not confirmed for " + ", ".join(pending))
+    raise Problem("Objects created. Online not confirmed for " + ", ".join(pending))

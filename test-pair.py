@@ -44,7 +44,7 @@ class Fake:
                 rows = [dict(tag=i["tag"], port=i["port"], uuid=str(uuid4()), profileUuid=uid)
                         for i in payload["config"]["inbounds"]]
                 self.rows[f"config-profiles/{uid}/inbounds"] = dict(inbounds=rows)
-                self.profiles.append(dict(**payload, inbounds=rows))
+                self.profiles.append(dict(**payload, inbounds=rows, uuid=uid))
             if route == "nodes":
                 self.rows["nodes/" + uid] = dict(isConnected=True)
             return dict(uuid=uid)
@@ -88,6 +88,45 @@ class PairTest(unittest.TestCase):
         with self.assertRaises(pair.Problem):
             self.flow(api)
         self.assertEqual(len(api.writes), 6)
+
+    def test_existing_exit(self):
+        api = Fake()
+        ru, eu, _ = pair.build(*(p["config"] for p in api.profiles),
+                               "ru01.example.org", "it01.example.org", "01")
+        for p, cfg in zip(api.profiles, (ru, eu)):
+            p.update(config=cfg, inbounds=cfg["inbounds"], uuid=str(uuid4()))
+        selected = dict(name="IT-Node-01", countryCode="IT", address="192.0.2.1",
+                        isConnected=True, configProfile=dict(
+                            activeConfigProfileUuid=api.profiles[1]["uuid"],
+                            activeInbounds=[dict(tag="EU-IN-01")]))
+        original = api.request
+
+        def request(route, payload=None):
+            if route == "nodes" and payload is None:
+                return [selected]
+            return original(route, payload)
+
+        api.request = request
+        before = copy.deepcopy(api.profiles)
+
+        def run():
+            answers = ["ru02.example.org", "", "1", "it01.example.org", "1", "", "", "", "y"]
+            with patch("builtins.input", side_effect=answers), patch.object(
+                    pair, "resolve", side_effect=lambda d: "192.0.2.1" if d.startswith("it") else "192.0.2.2"):
+                pair.provision(api, attach=True)
+
+        run()
+        self.assertEqual(api.profiles[:2], before)
+        self.assertEqual([r for r, _ in api.writes], ["config-profiles", "nodes", "hosts", "hosts"])
+        cfg = api.writes[0][1]["config"]
+        self.assertEqual(cfg["outbounds"][1]["settings"], ru["outbounds"][1]["settings"])
+        self.assertEqual(cfg["outbounds"][1]["streamSettings"], ru["outbounds"][1]["streamSettings"])
+        self.assertNotEqual(cfg["inbounds"][0]["streamSettings"], ru["inbounds"][0]["streamSettings"])
+        self.assertEqual(api.writes[1][1]["address"], "ru02.example.org")
+        ru["outbounds"][1]["streamSettings"]["realitySettings"]["shortId"] = "bad"
+        with self.assertRaisesRegex(pair.Problem, "shortId"):
+            run()
+        self.assertEqual(len(api.writes), 4)
 
     def test_cancel(self):
         api = Fake()
