@@ -45,7 +45,7 @@ class Panel:
         self.host, self.port, self.token = url.hostname, url.port or 443, token
 
     def request(self, route, payload=None):
-        require(payload is None or route == "nodes", "Unexpected write")
+        require(payload is None or route in {"nodes", "hosts", "config-profiles"}, "Unexpected write")
         connection = http.client.HTTPSConnection(self.host, self.port, timeout=12,
                                                  context=ssl.create_default_context())
         try:
@@ -159,20 +159,25 @@ def duplicate(nodes, body):
             raise Problem("Name or endpoint already registered. No node created.")
 
 
+def resolve(domain):
+    require(len(domain) <= 253 and re.fullmatch(
+        r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", domain),
+        "Enter a DNS name without scheme or port")
+    ips = set(socket.gethostbyname_ex(domain)[2])
+    require(len(ips) == 1, "Use a single A record for " + domain)
+    return str(ipaddress.IPv4Address(ips.pop()))
+
+
 def enroll(api, site, port, ports):
     nodes = api.request("nodes")
     profiles = api.request("config-profiles")["configProfiles"]
-    name = ask("Internal name")
+    domain = site or ask("Node domain").lower()
+    address = resolve(domain)
+    require(address in local_addresses(), "DNS must point to this VPS")
+    name = ask("Internal name", domain.split(".")[0].upper())
     require(3 <= len(name) <= 30 and name.isprintable(), "Name must be 3..30 characters")
-    addresses = local_addresses()
-    if site:
-        addresses &= set(socket.gethostbyname_ex(site)[2])
-    require(addresses, "No matching IPv4 interface")
-    default = next(iter(addresses)) if len(addresses) == 1 else ""
-    print("  Local IPv4:", ", ".join(sorted(addresses)))
-    address = str(ipaddress.IPv4Address(ask("Node IPv4", default)))
-    require(address in addresses, "Choose an address on this VPS")
-    body = dict(name=name, address=address, port=port)
+    body = dict(name=name, address=domain, port=port)
+    duplicate(nodes, dict(body, address=address))
     duplicate(nodes, body)
     body["countryCode"] = country(address, site)
     profile, = select(profiles, "Config Profile", lambda p: p["name"])
@@ -206,7 +211,7 @@ def enroll(api, site, port, ports):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["key", "register"])
+    parser.add_argument("action", choices=["key", "register", "pair"])
     parser.add_argument("origin")
     parser.add_argument("--site", default="")
     parser.add_argument("--port", type=int)
@@ -214,7 +219,13 @@ def main():
     args = parser.parse_args()
     with open(3, encoding="ascii") as source:
         api = Panel(args.origin, source.readline().strip())
-    if args.action == "key":
+    if args.action == "pair":
+        from pathlib import Path
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        sys.modules.setdefault("panel", sys.modules[__name__])
+        from pair import provision
+        provision(api)
+    elif args.action == "key":
         require(not sys.stdout.isatty(), "Secret output must be captured")
         key = api.request("keygen")["secretKey"]
         require(re.fullmatch(r"[a-zA-Z0-9_+/=-]{32,}", key), "Unexpected key format")

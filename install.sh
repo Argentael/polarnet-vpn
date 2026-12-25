@@ -6,7 +6,7 @@ fi
 set +x
 set -Eeuo pipefail
 export LC_ALL=C
-readonly POLARNET_VERSION=0.4.0
+readonly POLARNET_VERSION=0.5.0
 die(){ printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 ask(){ local answer; read -rp "$1 [y/N] " answer && [[ $answer =~ ^([Yy]|[Yy][Ee][Ss])$ ]]; }
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -16,14 +16,15 @@ for module in ui caddy input system network docker ssh firewall fail2ban remnano
 done
 readonly checkpoint=/var/lib/polarnet-installer
 resume=no
-[[ $# -le 1 ]] || die 'Use --dry-run, --apply, --check, --register or --resume'
+[[ $# -le 1 ]] || die 'Use --dry-run, --apply, --check, --register, --pair or --resume'
 case ${1:---dry-run} in
+    --pair) banner; panel_login; panel_call pair; unset panel_token; exit 0 ;;
     --register) apply=yes; banner; register_existing; exit 0 ;;
     --check) check_existing; exit 0 ;;
     --resume) apply=yes; resume=yes ;;
     --apply) apply=yes ;;
     --dry-run) apply=no ;;
-    *) die 'Use --dry-run, --apply, --check, --register or --resume' ;;
+    *) die 'Use --dry-run, --apply, --check, --register, --pair or --resume' ;;
 esac
 banner
 installation_plan
@@ -63,7 +64,7 @@ fi
 run_step 04 'Firewall & SSH access check' configure_firewall
 run_step 05 'Fail2ban' configure_fail2ban
 auto_panel=no
-if ask "  Register automatically via Remnawave API?"; then
+if ask "  Get node key via Panel API? (also for --pair)"; then
     auto_panel=yes
     panel_login
     unset node_secret
@@ -76,5 +77,6 @@ clear_plan
 run_step 07 'Local diagnostics' diagnostics
 if [[ $auto_panel == yes ]]; then
     hint 'Local setup complete. Use --register if enrollment is interrupted.'
+    if ask "  Leave unregistered for --pair after both VPS are ready?"; then unset panel_token; exit 0; fi
     register_node
 fi

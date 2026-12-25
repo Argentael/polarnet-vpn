@@ -39,7 +39,7 @@ class Api:
 
 class Enrollment(unittest.TestCase):
     def run_flow(self, api, site="", select="1", confirm="y", extras=None):
-        answers = ["Test-01", "", "n", "RU" if site else "IT", "1", select,
+        answers = ([] if site else ["it02.example.com"]) + ["Test-01", "n", "RU" if site else "IT", "1", select,
                    *(extras or ["n"]), confirm]
         with patch("builtins.input", side_effect=answers), patch.object(
                 p, "local_addresses", return_value={"192.0.2.1"}), patch.object(
@@ -49,7 +49,7 @@ class Enrollment(unittest.TestCase):
         body, = api.writes
         self.assertEqual(body["configProfile"]["activeInbounds"], [r["uuid"] for r in api.rows])
         self.assertEqual(body["port"], 2222)
-        self.assertEqual(body["address"], "192.0.2.1")
+        self.assertEqual(body["address"], site or "it02.example.com")
 
     def test_ru(self):
         self.run_flow(Api(True), "ru02.example.com", "1,2")
