@@ -6,7 +6,7 @@ diagnostics(){
     docker compose -f compose.yaml ps
     for _ in {1..30}; do
         if [[ $(docker inspect -f '{{.State.Running}}' remnanode) == true && -n $(ss -H -ltn "sport = :$NODE_PORT") ]]; then
-            echo 'Local API listening. Finish node creation in Panel, check Online and test VPN separately.'
+            echo 'Local API listening. Panel status and VPN traffic require separate checks.'
             if [[ -n $SITE_DOMAIN ]]; then verify_site; fi
             return
         fi

@@ -46,3 +46,14 @@ if grep -Eq 'SWAP|FIREWALL|DONE' out; then exit 1; fi
 bash install.sh --apply <<< "${inputs}y" > out
 awk '/INSTALLATION PLAN/{p=NR} /PREPARED upgrade=no/{a=NR} /SELECT DEPLOYMENT/{b=NR} /REVIEW_RULES/{c=NR} /SWAP/{d=NR} /FIREWALL/{e=NR} /DONE/{f=NR} END{exit !(p && p<a && a<b && b<c && c<d && d<e && e<f)}' out
 echo 'Installer flow tests passed'
+cat > deployment/modules/panel.sh <<'MOCK'
+panel_login(){ echo LOGIN; }
+panel_call(){ [[ $1 == key ]] && echo dummy; }
+register_node(){ [[ $node_secret == dummy ]] && echo "REGISTER $PROFILE_NAME $NODE_PORT $VPN_PORT"; }
+MOCK
+for plan in "$inputs" $'y\nn\n2\n\n\n192.0.2.10\n\n\n192.0.2.11\nn\n'; do
+    bash install.sh --apply <<< "${plan}"$'y\ny' > out
+    grep -q '^LOGIN' out
+    grep -Eq '^REGISTER (RU Bridge|EU Exit) 2222 443$' out
+done
+echo 'API flow tests passed'

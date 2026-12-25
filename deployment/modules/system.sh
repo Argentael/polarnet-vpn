@@ -37,7 +37,7 @@ prepare_system(){
     if [[ $upgrade == yes ]]; then
         apt-get -o Dpkg::Options::=--force-confold upgrade -y
     fi
-    apt-get install -y ca-certificates curl wget nano jq gnupg unzip zip htop sudo \
+    apt-get install -y python3 ca-certificates curl wget nano jq gnupg unzip zip htop sudo \
         lsb-release kmod procps iproute2 util-linux
     if [[ -e /run/reboot-required ]]; then
         alert 'Reboot required. Reconnect and run --apply again before node setup.'
