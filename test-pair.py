@@ -1,3 +1,4 @@
+from deployment.modules import panel
 import copy
 import unittest
 from base64 import urlsafe_b64decode
@@ -57,9 +58,9 @@ class Fake:
 
 class PairTest(unittest.TestCase):
     def flow(self, api, answer="y"):
-        answers = ["ru02.example.org", "", "", "", "1", "2", "", "", "", "", answer]
-        with patch("builtins.input", side_effect=answers), patch.object(
-                pair, "resolve", side_effect=lambda d: d[:2]), redirect_stdout(StringIO()):
+        answers = ["ru02.example.org", "", "", "", "1", "2", "", "", "", "", "", "", answer]
+        with patch.object(pair, "resolve", side_effect=lambda d: panel.resolve(d)), patch("builtins.input", side_effect=answers + ["n"]), patch.object(
+                panel, "resolve", side_effect=lambda d: d[:2]), redirect_stdout(StringIO()):
             pair.provision(api)
 
     def test_create(self):
@@ -85,9 +86,11 @@ class PairTest(unittest.TestCase):
         key = X25519PrivateKey.from_private_bytes(urlsafe_b64decode(params[-1]["privateKey"]+"="))
         self.assertEqual(key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw),
                          urlsafe_b64decode(dest["password"]+"="))
-        with self.assertRaises(pair.Problem):
-            self.flow(api)
+        with patch("builtins.input", side_effect=["ru02.example.org", "", EOFError]), patch.object(
+                panel, "resolve", return_value="ru"), self.assertRaises(EOFError):
+            pair.provision(api)
         self.assertEqual(len(api.writes), 6)
+        self.assertEqual(api.writes[4][1]["remark"], "🇮🇹 𝐏𝐨𝐥𝐚𝐫𝐧𝐞𝐭 | 𝐌𝐢𝐥𝐚𝐧")
 
     def test_existing_exit(self):
         api = Fake()
@@ -110,9 +113,9 @@ class PairTest(unittest.TestCase):
         before = copy.deepcopy(api.profiles)
 
         def run():
-            answers = ["ru02.example.org", "", "1", "it01.example.org", "1", "", "", "", "y"]
-            with patch("builtins.input", side_effect=answers), patch.object(
-                    pair, "resolve", side_effect=lambda d: "192.0.2.1" if d.startswith("it") else "192.0.2.2"):
+            answers = ["ru02.example.org", "", "1", "it01.example.org", "1", "", "", "", "", "", "y", "n"]
+            with patch.object(pair, "resolve", side_effect=lambda d: panel.resolve(d)), patch("builtins.input", side_effect=answers + ["n"]), patch.object(
+                    panel, "resolve", side_effect=lambda d: "192.0.2.1" if d.startswith("it") else "192.0.2.2"):
                 pair.provision(api, attach=True)
 
         run()
@@ -123,10 +126,60 @@ class PairTest(unittest.TestCase):
         self.assertEqual(cfg["outbounds"][1]["streamSettings"], ru["outbounds"][1]["streamSettings"])
         self.assertNotEqual(cfg["inbounds"][0]["streamSettings"], ru["inbounds"][0]["streamSettings"])
         self.assertEqual(api.writes[1][1]["address"], "ru02.example.org")
+        api.profiles = api.profiles[:2]
         ru["outbounds"][1]["streamSettings"]["realitySettings"]["shortId"] = "bad"
         with self.assertRaisesRegex(pair.Problem, "shortId"):
-            run()
+            pair.build(ru, eu, "ru02.example.org", "it01.example.org", "02", "192.0.2.1")
         self.assertEqual(len(api.writes), 4)
+
+    def test_reuse(self):
+        api = Fake()
+        orig = api.request
+        old = dict(uuid=str(uuid4()), name="RU02", countryCode="RU", address="192.0.2.2",
+                   port=2222, configProfile=dict(activeInbounds=[], activeConfigProfileUuid=None))
+        updates = []
+
+        def request(route, payload=None, patch=False):
+            if patch:
+                self.assertEqual(route, "nodes")
+                updates.append(payload)
+                return old
+            if route == "nodes" and payload is None:
+                return [old]
+            if route == "nodes/" + old["uuid"]:
+                return dict(old, isConnected=bool(updates))
+            return orig(route, payload)
+
+        api.request = request
+        answers = ["ru02.example.org", "typo", "y", "x", "02", "IT", "", "01", "02",
+                   "bad", "2222", "", "", "", "", "y"]
+        with patch.object(pair, "resolve", side_effect=lambda d: panel.resolve(d)), patch(
+                "builtins.input", side_effect=answers), patch.object(panel, "resolve",
+                side_effect=lambda d: "192.0.2.2" if d.startswith("ru") else "192.0.2.3"):
+            pair.provision(api)
+        self.assertEqual(len(updates), 1)
+        self.assertEqual(set(updates[0]), {"uuid", "address", "configProfile"})
+        self.assertEqual(updates[0]["uuid"], old["uuid"])
+        self.assertEqual(api.writes[-1][1]["nodes"], [old["uuid"]])
+        self.assertEqual(len(api.writes), 5)
+
+    def test_reuse_declined(self):
+        api = Fake()
+        orig = api.request
+        old = dict(name="RU02", countryCode="RU", address="ru02.example.org",
+                   uuid=str(uuid4()), port=2222)
+        api.request = lambda route: [old] if route == "nodes" else orig(route)
+        with patch("builtins.input", side_effect=["ru02.example.org", "n"]), patch.object(
+                panel, "resolve", return_value="192.0.2.2"), self.assertRaisesRegex(pair.Problem, "Cancelled"):
+            pair.provision(api, attach=True)
+        self.assertFalse(api.writes)
+
+    def test_city_collision(self):
+        label = "🇮🇹 𝐏𝐨𝐥𝐚𝐫𝐧𝐞𝐭 | 𝐌𝐢𝐥𝐚𝐧"
+        with patch("builtins.input", side_effect=["", "", "", "Manual"]):
+            hosts = pair.host_fields("IT", [("proxy", 443), ("local", 8443)], "ru.example.org",
+                                     "02", [dict(remark=label)])
+        self.assertEqual([h["remark"] for h in hosts], [label + " 02", "Manual"])
 
     def test_cancel(self):
         api = Fake()

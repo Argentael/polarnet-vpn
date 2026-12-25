@@ -20,6 +20,7 @@ systemctl(){
     return 0
 }
 systemd-run(){ :; }
+confirm_login <<< $'typo\ny'
 for answer in y Y yes Yes YES; do confirm_login <<< "$answer"; done
 if confirm_login <<< n; then exit 1; fi
 for choice in 1 2; do

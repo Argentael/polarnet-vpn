@@ -1,15 +1,16 @@
-"""Create-only provisioning of a dedicated RU/exit pair."""
+"""Provision a bridge with a new or existing exit."""
 import copy
 import re
 import secrets
+import sys
 import time
 from base64 import urlsafe_b64encode
 from uuid import UUID
 
 if __package__:
-    from .panel import Problem, ask, require, resolve, safe, select, yes
+    from .panel import Problem, domain_input, field, number, require, resolve, safe, select, yes
 else:
-    from panel import Problem, ask, require, resolve, safe, select, yes
+    from panel import Problem, domain_input, field, number, require, resolve, safe, select, yes
 
 
 def keys():
@@ -45,7 +46,7 @@ def choose_exit(api, templates):
     for node in api.request("nodes"):
         active = node.get("configProfile") or {}
         profile = profiles.get(active.get("activeConfigProfileUuid"))
-        if not profile or not node["isConnected"] or node.get("isDisabled"):
+        if not profile or node.get("countryCode") == "RU" or not node["isConnected"] or node.get("isDisabled"):
             continue
         incoming = profile["config"].get("inbounds", [])
         if len(incoming) != 1:
@@ -56,7 +57,7 @@ def choose_exit(api, templates):
                 and stream.get("security") == "reality" and any(
                     row["tag"] == inbound["tag"] for row in active["activeInbounds"])):
             candidates.append((node, profile))
-    return select(candidates, "Online XHTTP exit", lambda pair:
+    return select(candidates, "existing EU Exit", lambda pair:
                   f"{pair[0]['name']} / {pair[0]['address']} / {pair[1]['name']}")[0]
 
 
@@ -145,7 +146,7 @@ def build(bridge, exit_config, ru, eu, num, existing_ip=None):
     return bridge, exit_config, [(proxy, ports[proxy]), (local, ports[local])]
 
 
-def check_free(api, nodes, profiles, hosts, ips):
+def check_free(api, nodes, profiles, hosts, ips, reuse):
     current = api.request("config-profiles")["configProfiles"]
     names = {p["name"].casefold() for p in profiles}
     tags = {i["tag"] for p in profiles for i in p["config"]["inbounds"]}
@@ -154,41 +155,109 @@ def check_free(api, nodes, profiles, hosts, ips):
                 not tags.intersection(i["tag"] for i in p["inbounds"]),
                 "Profile name or inbound tag already exists")
     endpoints = set(ips) | {n["address"] for n in nodes}
-    for existing in api.request("nodes"):
+    registered = api.request("nodes")
+    if reuse:
+        require(any(snapshot(n) == snapshot(reuse) and not n.get("isDisabled")
+                    for n in registered if n["uuid"] == reuse["uuid"]), "RU node changed. Check Nodes.")
+    for existing in registered:
+        if reuse and existing["uuid"] == reuse["uuid"]:
+            continue
         require(existing["address"].lower() not in endpoints and all(
             existing["name"].casefold() != n["name"].casefold() for n in nodes),
             "Node name or address already registered")
     for existing in api.request("hosts"):
+        require(not reuse or reuse["uuid"] not in (existing.get("nodes") or []), "RU node has linked Hosts")
         require(existing["address"].lower() not in endpoints and all(
             existing["remark"].casefold() != h["remark"].casefold() for h in hosts),
             "Host remark or address already registered")
 
 
-def provision(api, attach=False):
-    ru = ask("Bridge domain (ru02.example.com)").lower()
-    ips = [resolve(ru)]
-    match = re.fullmatch(r"ru([0-9]{2,4})(\..+)", ru)
-    num = ask("Pair number", match[1] if match else "").zfill(2)
-    require(re.fullmatch("[0-9]{2,4}", num) and int(num), "Invalid pair number")
+def snapshot(node):
+    cfg = node.get("configProfile") or {}
+    return (node["uuid"], node["name"], node["address"], node["port"], node["countryCode"],
+            cfg.get("activeConfigProfileUuid"), sorted(i["uuid"] for i in cfg.get("activeInbounds", [])))
+
+
+def host_fields(code, endpoints, ru, num, existing):
+    used = {h["remark"].casefold() for h in existing}
+    hosts = []
+    for country, (_, port) in zip((code, "RU"), endpoints):
+        city = field(country + " city (English)", {"RU": "Moscow", "IT": "Milan"}.get(country, ""),
+                     str, lambda c: re.fullmatch(r"[A-Za-z][A-Za-z .'-]{0,49}", c),
+                     "Use English letters, e.g. Milan")
+        flag = "".join(chr(0x1F1E6 + ord(c) - 65) for c in country)
+        bold = "".join(chr(0x1D400 + ord(c)-65) if c.isupper() else
+                       chr(0x1D41A + ord(c)-97) if c.islower() else c for c in city)
+        label = f"{flag} 𝐏𝐨𝐥𝐚𝐫𝐧𝐞𝐭 | {bold}"
+        if label.casefold() in used:
+            label += " " + num
+        remark = field(country + " host label", label, str,
+                       lambda v: v.isprintable() and 1 <= len(v) <= 100 and v.casefold() not in used,
+                       "Label already used or invalid. Enter a unique label up to 100 characters.")
+        used.add(remark.casefold())
+        hosts.append(dict(remark=remark, address=ru, sni=ru, port=port))
+    return hosts
+
+
+def prepare(api, attach):
+    ru, ip = domain_input("Bridge domain (ru02.example.com)")
+    ips = [ip]
+    registered = api.request("nodes")
+    existing_hosts = api.request("hosts")
+    matches = [n for n in registered if n["address"].lower() in (ru, ip)]
+    require(len(matches) <= 1, "Multiple registrations for this bridge. Check Nodes.")
+    reuse = matches[0] if matches else None
+    if reuse:
+        print("  Registered bridge:", safe(reuse["name"]), safe(reuse["address"]), "API", reuse["port"])
+        require(reuse["countryCode"] == "RU" and not reuse.get("isDisabled"),
+                "Only an enabled RU node can be reused")
+    require(not any(h["address"].lower() in (ru, ip) or
+                    (reuse and reuse["uuid"] in (h.get("nodes") or [])) for h in existing_hosts),
+            "Bridge already has Hosts. Check the existing setup before changing it.")
+    if reuse:
+        print("  This replaces its active profile and inbounds. Existing connections may drop.")
+        if not yes("Reuse this RU node and set its address to " + ru + "?"):
+            raise Problem("Cancelled before writing")
     templates = api.request("config-profiles")["configProfiles"]
+    match = re.fullmatch(r"ru([0-9]{2,4})(\..+)", ru)
+    taken = {p["name"].casefold() for p in templates}
+    tags = {i["tag"] for p in templates for i in p["inbounds"]}
+    names = {n["name"].casefold() for n in registered}
+
+    def free(n):
+        return (re.fullmatch("[0-9]{2,4}", n) and int(n) and
+                (reuse or f"ru-node-{n}" not in names) and f"ru bridge {n}" not in taken
+                and not tags.intersection({"PROXY-"+n, "LOCAL-"+n})
+                and (attach or (f"eu exit {n}" not in taken and "EU-IN-"+n not in tags)))
+
+    num = field("Pair number", match[1] if match else "", lambda s: s.zfill(2), free,
+                "Invalid or occupied number. Choose another number from 01 to 9999.")
     if attach:
         selected, exit_tpl = choose_exit(api, templates)
         code = selected["countryCode"]
         address = selected["address"].lower()
-        eu = ask("Exit domain", "" if re.fullmatch(r"[0-9.]+", address) else address).lower()
+        eu, exit_ip = domain_input("Exit domain", "" if re.fullmatch(r"[0-9.]+", address) else address,
+                                   lambda d, a: a != ip and address in (d, a))
     else:
-        code = ask("Exit country code", "IT").upper()
-        eu = ask("Exit domain", code.lower() + num + ru[ru.index("."):]).lower()
+        code = field("Exit country code", "IT", str.upper,
+                     lambda c: re.fullmatch("[A-Z]{2}", c) and c != "RU", "Use a two-letter exit country code")
+        require(f"{code.lower()}-node-{num}" not in names, "Exit name already registered")
+        occupied = {n["address"].lower() for n in registered + existing_hosts}
+        eu, exit_ip = domain_input("New exit domain", code.lower() + num + ru[ru.index("."):],
+                                   lambda d, a: a != ip and not occupied.intersection((d, a)))
     require(re.fullmatch("[A-Z]{2}", code) and code != "RU", "Invalid exit country")
-    exit_ip = resolve(eu)
-    require(ips[0] != exit_ip, "Expected two distinct VPS addresses")
-    if attach:
-        require(address in (eu, exit_ip), "Exit domain must match the selected node")
-    bridge, = select(templates, "RU template", lambda p: p["name"])
-    if not attach:
-        exit_tpl, = select(templates, "Exit template", lambda p: p["name"])
-    b, e, endpoints = build(bridge["config"], exit_tpl["config"], ru, eu, num,
-                            existing_ip=exit_ip if attach else None)
+    while True:
+        bridge, = select(templates, "RU Bridge template", lambda p: p["name"])
+        if not attach:
+            exit_tpl, = select(templates, "EU Exit template", lambda p: p["name"])
+        try:
+            b, e, endpoints = build(bridge["config"], exit_tpl["config"], ru, eu, num,
+                                    existing_ip=exit_ip if attach else None)
+            break
+        except (Problem, KeyError, TypeError, AttributeError, IndexError, ValueError) as exc:
+            print("  [!]", str(exc) if isinstance(exc, Problem) else "Incompatible template format")
+            if not yes("Choose templates again?"):
+                raise Problem("Cancelled before writing") from None
     profiles = [dict(name="RU Bridge " + num, config=b)]
     machines = [("RU", ru)]
     if not attach:
@@ -197,17 +266,14 @@ def provision(api, attach=False):
         ips.append(exit_ip)
     nodes = []
     for country, address in machines:
-        port = int(ask(country + " API port", "2222"))
-        require(1 <= port <= 65535, "Invalid API port")
-        nodes.append(dict(name=f"{country}-Node-{num}", address=address, port=port, countryCode=country))
-    hosts = [dict(remark=ask("Host label", label + " " + num), address=ru, sni=ru, port=port)
-             for label, (_, port) in zip((code, "RU"), endpoints)]
-    require(len({h["remark"].casefold() for h in hosts}) == 2 and all(
-        1 <= len(h["remark"]) <= 100 and h["remark"].isprintable() for h in hosts),
-        "Use two different host labels (1..100 characters)")
-    check_free(api, nodes, profiles, hosts, ips)
+        if country == "RU" and reuse:
+            nodes.append(dict(name=reuse["name"], address=ru, port=reuse["port"], countryCode="RU"))
+        else:
+            port = number(country + " API port", "2222", 1, 65535)
+            nodes.append(dict(name=f"{country}-Node-{num}", address=address, port=port, countryCode=country))
+    hosts = host_fields(code, endpoints, ru, num, existing_hosts)
     for node, profile, ip in zip(nodes, profiles, ips):
-        print(" ", node["name"], node["address"], ip, "API", node["port"], "/", profile["name"])
+        print(" ", safe(node["name"]), node["address"], ip, "API", node["port"], "/", profile["name"])
         for entry in profile["config"]["inbounds"]:
             print("    ", entry["tag"], "TCP", entry["port"])
     for host in hosts:
@@ -217,10 +283,26 @@ def provision(api, attach=False):
     if attach:
         print("  Existing exit unchanged:", safe(selected["name"]), eu, exit_ip)
         print("  Allow", ips[0], "on exit TCP", e["inbounds"][0]["port"], "before testing.")
-    if not yes(f"Create {len(nodes) * 2 + 2} new objects?"):
+    count = len(nodes) * 2 + 2 - int(bool(reuse))
+    action = f" and reconfigure {safe(reuse['name'])}" if reuse else ""
+    if not yes(f"Create {count} new objects{action}?"):
         raise Problem("Cancelled before writing")
     require(resolve(ru) == ips[0] and resolve(eu) == exit_ip, "DNS changed")
-    check_free(api, nodes, profiles, hosts, ips)
+    check_free(api, nodes, profiles, hosts, ips, reuse)
+    return profiles, nodes, hosts, endpoints, reuse
+
+
+def provision(api, attach=False):
+    while True:
+        try:
+            profiles, nodes, hosts, endpoints, reuse = prepare(api, attach)
+            break
+        except Problem as exc:
+            if str(exc).startswith("Cancelled") or not sys.stdin.isatty():
+                raise
+            print("  [!]", exc)
+            if not yes("Start setup again without writing?"):
+                raise Problem("Cancelled before writing") from None
     print("  Partial failure: inspect Panel before retrying. No automatic deletion.")
     for profile, node in zip(profiles, nodes):
         print("  Creating", profile["name"], flush=True)
@@ -236,8 +318,17 @@ def provision(api, attach=False):
                 host["inbound"] = dict(configProfileUuid=pid, configProfileInboundUuid=ids[tag])
     created = []
     for node in reversed(nodes):
-        print("  Creating", node["name"], flush=True)
-        uid = str(UUID(api.request("nodes", node)["uuid"]))
+        if node is nodes[0] and reuse:
+            uid = str(UUID(reuse["uuid"]))
+            current = api.request("nodes/" + uid)
+            require(snapshot(current) == snapshot(reuse) and not current.get("isDisabled"),
+                    "RU node changed during setup. Inspect Panel before retrying.")
+            body = dict(uuid=uid, address=node["address"], configProfile=node["configProfile"])
+            print("  Updating", safe(node["name"]), flush=True)
+            require(api.request("nodes", body, patch=True)["uuid"] == uid, "Unexpected updated node")
+        else:
+            print("  Creating", node["name"], flush=True)
+            uid = str(UUID(api.request("nodes", node)["uuid"]))
         if node is nodes[0]:
             for host in hosts:
                 host["nodes"] = [uid]

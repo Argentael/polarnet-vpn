@@ -6,9 +6,19 @@ fi
 set +x
 set -Eeuo pipefail
 export LC_ALL=C
-readonly POLARNET_VERSION=0.6.0
+readonly POLARNET_VERSION=0.7.0
 die(){ printf 'ERROR: %s\n' "$*" >&2; exit 1; }
-ask(){ local answer; read -rp "$1 [y/N] " answer && [[ $answer =~ ^([Yy]|[Yy][Ee][Ss])$ ]]; }
+ask(){
+    local answer
+    while read -rp "$1 [y/N] " answer; do
+        case ${answer,,} in
+            y|yes) return 0 ;;
+            n|no|"") return 1 ;;
+            *) alert "Enter y or n" ;;
+        esac
+    done
+    return 1
+}
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 cd "$ROOT"
 for module in ui caddy input system network docker ssh firewall fail2ban remnanode diagnostics panel; do

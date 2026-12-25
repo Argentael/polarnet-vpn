@@ -75,14 +75,14 @@ main_menu(){
     hint '[0]  Exit'
     while read -rp '  Select action > ' choice; do
         case $choice in
-            0) exit 0 ;;
-            1) choice=--dry-run ;;
-            2) choice=--apply ;;
-            3) choice=--resume ;;
-            4) choice=--check ;;
-            5) choice=--register ;;
-            6) choice=--pair ;;
-            7) choice=--attach ;;
+            0|00) exit 0 ;;
+            1|01) choice=--dry-run ;;
+            2|02) choice=--apply ;;
+            3|03) choice=--resume ;;
+            4|04) choice=--check ;;
+            5|05) choice=--register ;;
+            6|06) choice=--pair ;;
+            7|07) choice=--attach ;;
             *) alert 'Choose 0..7'; continue ;;
         esac
         return 0

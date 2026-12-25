@@ -60,9 +60,16 @@ restore_plan(){
     collect_input < "$checkpoint/plan"
 }
 confirm_login(){
-    local answer
-    read -rt 150 -p 'After successful login type y within 150s: ' answer &&
-        [[ ${answer,,} == y || ${answer,,} == yes ]]
+    local answer deadline=$((SECONDS + 150))
+    while ((SECONDS < deadline)); do
+        read -rt "$((deadline - SECONDS))" -p 'After successful login type y before rollback: ' answer || return 1
+        case ${answer,,} in
+            y|yes) return 0 ;;
+            ""|n|no) return 1 ;;
+            *) echo 'Enter y or n. The rollback deadline has not changed.' ;;
+        esac
+    done
+    return 1
 }
 configure_firewall(){
     if [[ $resume == yes ]]; then

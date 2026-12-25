@@ -1,8 +1,11 @@
 read_secret(){
     unset node_secret
-    read -rsp 'Paste SECRET_KEY value from Panel without quotes: ' node_secret || die 'Missing secret'
-    echo
-    [[ $node_secret =~ ^[a-zA-Z0-9_+/=-]{32,}$ ]] || die 'Expected a Base64 secret, value only'
+    while :; do
+        read -rsp 'Paste SECRET_KEY value from Panel without quotes: ' node_secret || die 'Missing secret'
+        echo
+        [[ $node_secret =~ ^[a-zA-Z0-9_+/=-]{32,}$ ]] && break
+        alert 'Expected a Base64 secret, value only'
+    done
 }
 deploy_node(){
     mkdir -m 700 /opt/remnanode

@@ -2,15 +2,34 @@ panel_login(){
     command -v python3 >/dev/null || die 'Install python3 first'
     section API 'REMNAWAVE PANEL'
     hint 'Use the trusted HTTPS origin only. No cookie, tokens or access links in the URL.'
-    read -rp '  Panel URL > ' panel_url || die 'Missing address'
-    [[ $panel_url =~ ^https://[a-zA-Z0-9.-]+(:[0-9]+)?(/api)?/?$ ]] || die 'Expected https://panel.example.com'
+    while :; do
+        read -rp '  Panel URL > ' panel_url || die 'Missing address'
+        if [[ $panel_url =~ ^https://[a-zA-Z0-9.-]+(:([0-9]{1,5}))?(/api)?/?$ ]]; then
+            local port=${BASH_REMATCH[2]:-443}
+            if ((10#$port >= 1 && 10#$port <= 65535)); then break; fi
+        fi
+        alert 'Expected https://panel.example.com'
+    done
     unset panel_token
-    read -rsp '  API token (hidden) > ' panel_token || die 'Missing API token'
-    echo
-    [[ -n $panel_token ]] || die 'Missing API token'
+    while :; do
+        read -rsp '  API token (hidden) > ' panel_token || die 'Missing API token'
+        echo
+        [[ $panel_token =~ ^[[:graph:]]+$ ]] && break
+        alert 'Paste the token without spaces'
+    done
 }
 panel_call(){
-    python3 -IB "$ROOT/deployment/modules/panel.py" "$1" "$panel_url" "${@:2}" 3<<<"$panel_token"
+    local rc
+    while :; do
+        if python3 -IB "$ROOT/deployment/modules/panel.py" "$1" "$panel_url" "${@:2}" 3<<<"$panel_token"; then
+            return 0
+        else
+            rc=$?
+        fi
+        [[ $rc == 77 ]] || return "$rc"
+        alert 'Panel rejected access. Check URL and token permissions.'
+        panel_login >&2
+    done
 }
 register_node(){
     local -a ports=("$VPN_PORT")

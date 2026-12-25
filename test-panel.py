@@ -94,10 +94,12 @@ class Enrollment(unittest.TestCase):
             reply.read.return_value = b'{"response":{"secretKey":"dummy"}}'
             self.assertEqual(api.request("keygen")["secretKey"], "dummy")
             self.assertEqual(conn.request.call_args.args[:2], ("GET", "/api/keygen"))
+            api.request("nodes", {"uuid": str(uuid4())}, patch=True)
+            self.assertEqual(conn.request.call_args.args[:2], ("PATCH", "/api/nodes"))
             reply.status = 302
             with self.assertRaises(p.Problem):
                 api.request("nodes", {"name": "test"})
-            self.assertEqual(conn.request.call_count, 2)
+            self.assertEqual(conn.request.call_count, 3)
 
 
 if __name__ == "__main__":

@@ -28,7 +28,33 @@ def ask(label, default=""):
 
 
 def yes(label):
-    return ask(label + " [y/N]").lower() in {"y", "yes"}
+    return field(label + " [y/N]", "", str.lower,
+                 lambda v: v in ("", "n", "no", "y", "yes"), "Enter y or n") in ("y", "yes")
+
+
+def field(label, default, parse, valid, message):
+    while True:
+        try:
+            value = parse(ask(label, default))
+            if valid(value):
+                return value
+            print("  [!]", message)
+        except Problem as exc:
+            print("  [!]", exc)
+        except ValueError:
+            print("  [!]", message)
+
+
+def number(label, default, low, high, parse=int):
+    return field(label, default, parse, lambda n: low <= n <= high,
+                 f"Expected a number from {low} to {high}")
+
+
+def domain_input(label, default="", valid=lambda domain, ip: True):
+    def lookup(text):
+        domain = text.lower().rstrip(".")
+        return domain, resolve(domain)
+    return field(label, default, lookup, lambda pair: valid(*pair), "Check the domain and its A record")
 
 
 def safe(value):
@@ -42,18 +68,24 @@ class Panel:
                 and url.path in ("", "/", "/api", "/api/") and not url.query
                 and not url.fragment, "Use https://panel.example.com")
         require(re.fullmatch(r"[!-~]+", token), "Invalid token")
+        self.started_write = False
         self.host, self.port, self.token = url.hostname, url.port or 443, token
 
-    def request(self, route, payload=None):
+    def request(self, route, payload=None, *, patch=False):
+        require(not patch or (route == "nodes" and payload and payload.get("uuid")), "Unexpected update")
         require(payload is None or route in {"nodes", "hosts", "config-profiles"}, "Unexpected write")
+        if payload is not None:
+            self.started_write = True
         connection = http.client.HTTPSConnection(self.host, self.port, timeout=12,
                                                  context=ssl.create_default_context())
         try:
             headers = {"Authorization": "Bearer " + self.token,
                        "Content-Type": "application/json", "Accept": "application/json"}
             body = json.dumps(payload).encode() if payload is not None else None
-            connection.request("POST" if body else "GET", "/api/" + route, body, headers)
+            connection.request("PATCH" if patch else "POST" if body else "GET", "/api/" + route, body, headers)
             reply = connection.getresponse()
+            if reply.status in (401, 403) and not self.started_write and sys.stdin.isatty():
+                sys.exit(77)
             require(reply.status in (200, 201),
                     f"/api/{route} HTTP {reply.status}. Check panel URL, token scopes and input.")
             return json.loads(reply.read(16 * 1024 * 1024))["response"]
@@ -85,17 +117,15 @@ def country(address, site):
             print("  Lookup unavailable. Enter country manually.")
         finally:
             conn.close()
-    code = ask("Country code", default).upper()
-    require(re.fullmatch("[A-Z]{2}", code), "Expected two letters")
-    return code
+    return field("Country code", default, str.upper, lambda c: re.fullmatch("[A-Z]{2}", c), "Expected two letters")
 
 
 def select(items, label, describe, multiple=False):
     require(items, "No available " + label)
     for i, item in enumerate(items, 1):
-        print(f"  [{i}] {safe(describe(item))}")
+        print(f"  [{i:02d}] {safe(describe(item))}")
     while True:
-        answer = ask(label + (" numbers, comma separated" if multiple else " number"))
+        answer = ask("Select " + label + (" (comma separated)" if multiple else "") + f" [1-{len(items)}]")
         parts = re.split("[, ]+", answer)
         if all(p.isdecimal() and len(p) <= 6 and 1 <= int(p) <= len(items) for p in parts):
             indices = list(dict.fromkeys(int(p) - 1 for p in parts))
@@ -129,26 +159,21 @@ def options():
     result = {}
     if not yes("Configure optional parameters?"):
         return result
-    tags = ask("Tags, comma separated")
+    tags = field("Tags, comma separated", "",
+                 lambda v: [t.strip().upper() for t in v.split(",")] if v else [],
+                 lambda v: len(v) <= 10 and all(re.fullmatch("[A-Z0-9_:]{1,36}", t) for t in v),
+                 "Use up to 10 tags of 1..36 letters, numbers, underscores or colons")
     if tags:
-        tags = [s.strip().upper() for s in tags.split(",")]
-        require(len(tags) <= 10 and all(re.fullmatch("[A-Z0-9_:]{1,36}", t) for t in tags),
-                "Invalid tags")
         result["tags"] = tags
-    note = ask("Note (optional)")
-    require(len(note) <= 255, "Note too long")
+    note = field("Note (optional)", "", str, lambda v: len(v) <= 255, "Note too long")
     if note:
         result["note"] = note
-    for field in ("consumptionMultiplier", "nodeConsumptionMultiplier"):
-        value = float(ask(field, "1"))
-        require(0 <= value <= 100, "Multiplier outside 0..100")
-        result[field] = round(value, 1)
+    for field_name in ("consumptionMultiplier", "nodeConsumptionMultiplier"):
+        result[field_name] = round(number(field_name, "1", 0, 100, float), 1)
     if yes("Track traffic?"):
-        limit = int(ask("Limit in GiB"))
-        day = int(ask("Reset day", "1"))
-        percent = int(ask("Notify at %", "90"))
-        require(0 < limit < 2**23 and 1 <= day <= 31 and 0 <= percent <= 100,
-                "Invalid traffic options")
+        limit = number("Limit in GiB", "", 1, 2**23 - 1)
+        day = number("Reset day", "1", 1, 31)
+        percent = number("Notify at %", "90", 0, 100)
         result.update(isTrafficTrackingActive=True, trafficLimitBytes=limit * 2**30,
                       trafficResetDay=day, notifyPercent=percent)
     return result
@@ -180,21 +205,33 @@ def resolve(domain):
 def enroll(api, site, port, ports):
     nodes = api.request("nodes")
     profiles = api.request("config-profiles")["configProfiles"]
-    domain = site or ask("Node domain").lower()
-    address = resolve(domain)
-    require(address in local_addresses(), "DNS must point to this VPS")
-    name = ask("Internal name", domain.split(".")[0].upper())
-    require(3 <= len(name) <= 30 and name.isprintable(), "Name must be 3..30 characters")
+    local = local_addresses()
+    if site:
+        domain, address = site, resolve(site)
+        require(address in local, "DNS must point to this VPS")
+    else:
+        domain, address = domain_input("Node domain", valid=lambda d, ip: ip in local)
+    duplicate(nodes, dict(name="", address=address, port=port))
+    duplicate(nodes, dict(name="", address=domain, port=port))
+    name = field("Internal name", domain.split(".")[0].upper(), str,
+                 lambda n: 3 <= len(n) <= 30 and n.isprintable() and
+                 all(x["name"].casefold() != n.casefold() for x in nodes),
+                 "Use an available name of 3..30 characters")
     body = dict(name=name, address=domain, port=port)
-    duplicate(nodes, dict(body, address=address))
-    duplicate(nodes, body)
     body["countryCode"] = country(address, site)
-    profile, = select(profiles, "Config Profile", lambda p: p["name"])
-    pid = str(UUID(profile["uuid"]))
-    rows = api.request(f"config-profiles/{pid}/inbounds")["inbounds"]
-    chosen = select(rows, "Inbound", lambda i:
-                    f"{i['tag']} / TCP {i['port']} / squads {len(i['activeSquads'])}", True)
-    validate_inbounds(profile, chosen, site, ports)
+    while True:
+        profile, = select(profiles, "Config Profile", lambda p: p["name"])
+        pid = str(UUID(profile["uuid"]))
+        rows = api.request(f"config-profiles/{pid}/inbounds")["inbounds"]
+        chosen = select(rows, "Inbound", lambda i:
+                        f"{i['tag']} / TCP {i['port']} / squads {len(i['activeSquads'])}", True)
+        try:
+            validate_inbounds(profile, chosen, site, ports)
+            break
+        except Problem as exc:
+            if not sys.stdin.isatty():
+                raise
+            print("  [!]", exc)
     body["configProfile"] = dict(activeConfigProfileUuid=pid,
                                  activeInbounds=[str(UUID(i["uuid"])) for i in chosen])
     body.update(options())
