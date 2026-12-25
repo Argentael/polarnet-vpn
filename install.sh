@@ -6,7 +6,7 @@ fi
 set +x
 set -Eeuo pipefail
 export LC_ALL=C
-readonly POLARNET_VERSION=0.7.0
+readonly POLARNET_VERSION=0.7.1
 die(){ printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 ask(){
     local answer
@@ -33,13 +33,18 @@ if [[ $# == 0 && -t 0 ]]; then
     set -- "$choice"
 fi
 case ${1:---dry-run} in
+    -h|--help)
+        banner 'HELP'
+        show_actions help
+        hint 'bash install.sh --dry-run   Preview only, no system changes'
+        exit 0 ;;
     --pair|--attach)
         banner 'PANEL SETUP'
         panel_login
         panel_call "${1#--}"
         unset panel_token
         exit 0 ;;
-    --register) apply=yes; banner; register_existing; exit 0 ;;
+    --register) apply=yes; banner "NODE REGISTRATION"; register_existing; exit 0 ;;
     --check) check_existing; exit 0 ;;
     --resume) apply=yes; resume=yes ;;
     --apply) apply=yes ;;
@@ -84,7 +89,7 @@ fi
 run_step 04 'Firewall & SSH access check' configure_firewall
 run_step 05 'Fail2ban' configure_fail2ban
 auto_panel=no
-if ask "  Get node key via Panel API? (also for --pair)"; then
+if ask "  Get node key via Panel API?"; then
     auto_panel=yes
     panel_login
     unset node_secret
@@ -96,7 +101,7 @@ run_step 06 'Remnawave Node' deploy_node
 clear_plan
 run_step 07 'Local diagnostics' diagnostics
 if [[ $auto_panel == yes ]]; then
-    hint 'Local setup complete. Use --register if enrollment is interrupted.'
+    hint 'For menu 4 (single node), answer n. For menus 5 or 6, answer y.'
     if ask "  Leave unregistered for a new pair or an existing exit?"; then unset panel_token; exit 0; fi
     register_node
 fi
