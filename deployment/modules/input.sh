@@ -17,7 +17,7 @@ prompt(){
         read -r REPLY || die 'Input ended'
         REPLY=${REPLY:-$default}
         case $kind in
-            domain) REPLY=${REPLY,,}; if valid_domain "$REPLY"; then return; fi ;;
+            domain) REPLY=${REPLY%$'\r'}; REPLY=${REPLY%.}; REPLY=${REPLY,,}; if valid_domain "$REPLY"; then return; fi ;;
             ip) if ipv4 "$REPLY"; then return; fi ;;
             admin) if [[ $REPLY == any ]] || ipv4 "$REPLY"; then return; fi ;;
             port) if [[ $REPLY =~ ^[1-9][0-9]{0,4}$ ]] && ((REPLY<=65535)); then return; fi ;;
@@ -26,6 +26,8 @@ prompt(){
     done
 }
 collect_input(){
+    LOCAL_PORT=
+    plugins=no
     SITE_DOMAIN=
     menu
     while :; do
@@ -59,5 +61,16 @@ collect_input(){
         if [[ $NODE_PORT != "$SSH_PORT" && $VPN_PORT != "$SSH_PORT" && $VPN_PORT != "$NODE_PORT" ]]; then break; fi
         alert 'Ports must differ.'
     done
+    if [[ $choice == 1 ]]; then
+        while :; do
+            prompt port 'LOCAL TCP port' 8443
+            if [[ :$SSH_PORT:$VPN_PORT:$NODE_PORT:80:9443: != *":$REPLY:"* ]]; then
+                LOCAL_PORT=$REPLY
+                break
+            fi
+            alert 'LOCAL port conflicts with another service.'
+        done
+    fi
     if [[ $VPN_SOURCE == bridge ]]; then prompt ip 'Bridge source IPv4'; VPN_SOURCE=$REPLY; fi
+    if ask '  Allow node plugins to manage host networking (NET_ADMIN)?'; then plugins=yes; fi
 }

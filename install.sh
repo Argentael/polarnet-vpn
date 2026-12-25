@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
+if [ -z "${BASH_VERSION:-}" ]; then
+    echo 'Use bash install.sh --dry-run or bash install.sh --apply' >&2
+    exit 2
+fi
 set +x
 set -Eeuo pipefail
 export LC_ALL=C
-readonly POLARNET_VERSION=0.3.0
+readonly POLARNET_VERSION=0.3.1
 die(){ printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 ask(){ local answer; read -rp "$1 [y/N] " answer && [[ $answer =~ ^([Yy]|[Yy][Ee][Ss])$ ]]; }
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -10,27 +14,37 @@ cd "$ROOT"
 for module in ui caddy input system network docker ssh firewall fail2ban remnanode diagnostics; do
     source "./deployment/modules/$module.sh"
 done
-[[ $# -le 1 ]] || die 'Use --dry-run or --apply'
+readonly checkpoint=/var/lib/polarnet-installer
+resume=no
+[[ $# -le 1 ]] || die 'Use --dry-run, --apply, --check or --resume'
 case ${1:---dry-run} in
+    --check) check_existing; exit 0 ;;
+    --resume) apply=yes; resume=yes ;;
     --apply) apply=yes ;;
     --dry-run) apply=no ;;
-    *) die 'Use --dry-run or --apply' ;;
+    *) die 'Use --dry-run, --apply, --check or --resume' ;;
 esac
 banner
 installation_plan
 if [[ $apply == yes ]]; then
-    preflight
-    ask '  Start installation on this fresh VPS?' || exit 0
-    upgrade=no
-    if ask '  Upgrade Ubuntu packages first?'; then upgrade=yes; fi
-    section 'PREP' 'UBUNTU PACKAGES'
-    prepare_system
-    ok 'Packages ready'
+    if [[ $resume == yes ]]; then
+        preflight
+        restore_plan
+    else
+        preflight
+        ask '  Start installation on this fresh VPS?' || exit 0
+        upgrade=no
+        if ask '  Upgrade Ubuntu packages first?'; then upgrade=yes; fi
+        section 'PREP' 'UBUNTU PACKAGES'
+        prepare_system
+        ok 'Packages ready'
+    fi
 fi
 
-collect_input
+if [[ $resume == no ]]; then collect_input; fi
 section '03 / 03' "REVIEW  /  $PROFILE_NAME"
 preview_firewall
+hint "Node plugins (NET_ADMIN): $plugins"
 if [[ -n $SITE_DOMAIN ]]; then site_preview; fi
 if [[ $apply == no ]]; then
     ok 'Preview complete. No system changes made.'
@@ -39,12 +53,15 @@ fi
 check_ssh
 ask '  Deploy this profile with the firewall rules above?' || exit 0
 if [[ -n $SITE_DOMAIN ]]; then check_site; fi
-run_step 01 'Swap configuration' configure_swap
-run_step 02 'Network tuning' configure_network
-run_step 03 'Docker Engine & Compose' install_docker
-check_ssh
+if [[ $resume == no ]]; then
+    run_step 01 'Swap configuration' configure_swap
+    run_step 02 'Network tuning' configure_network
+    run_step 03 'Docker Engine & Compose' install_docker
+    check_ssh
+fi
 run_step 04 'Firewall & SSH access check' configure_firewall
 run_step 05 'Fail2ban' configure_fail2ban
 read_secret
 run_step 06 'Remnawave Node' deploy_node
+clear_plan
 run_step 07 'Local diagnostics' diagnostics

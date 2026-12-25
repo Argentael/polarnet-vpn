@@ -44,6 +44,7 @@ installation_plan(){
     hint '03  Docker Engine, Compose and node image'
     hint '04  UFW rules and a second SSH login check'
     hint '05  Fail2ban for SSH'
+    hint '    RU only: separate LOCAL port (8443 by default)'
     hint '06  Remnawave Node (Panel SECRET_KEY required)'
     hint '    RU only: Caddy, HTTPS and a static page'
     hint '07  Local diagnostics'

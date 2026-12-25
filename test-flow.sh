@@ -24,6 +24,7 @@ check_site(){ :; }
 check_ssh(){ :; }
 configure_network(){ :; }
 install_docker(){ :; }
+clear_plan(){ :; }
 configure_firewall(){ echo FIREWALL; }
 configure_fail2ban(){ :; }
 read_secret(){ :; }
@@ -38,7 +39,7 @@ REBOOT=yes bash install.sh --apply <<< $'y\ny' > out || rc=$?
 [[ $rc == 2 ]]
 grep -q 'PREPARED upgrade=yes' out
 if grep -q 'SELECT DEPLOYMENT' out; then exit 1; fi
-inputs=$'y\nn\n1\n\n\n192.0.2.10\nru.example.com\n\n\n'
+inputs=$'y\nn\n1\n\n\n192.0.2.10\nru.example.com\n\n\n\nn\n'
 bash install.sh --apply <<< "${inputs}n" > out
 grep -q REVIEW_RULES out
 if grep -Eq 'SWAP|FIREWALL|DONE' out; then exit 1; fi

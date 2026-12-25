@@ -1,3 +1,12 @@
+check_space(){
+    local minimum=2 free
+    if ! swapon --noheadings --show=NAME | grep -q .; then minimum=$((minimum+2)); fi
+    if ! docker image inspect remnawave/node:latest caddy:2.11.4 >/dev/null 2>&1; then
+        minimum=$((minimum+1))
+    fi
+    free=$(df -Pk / | awk 'END{print $4}')
+    (( free >= minimum*1048576 )) || die "Need $minimum GiB free on / for remaining steps"
+}
 preflight(){
     [[ $EUID == 0 && -t 0 ]] || die 'Use root in an interactive SSH terminal'
     command -v ss >/dev/null || die 'Missing ss: install iproute2 first'
@@ -6,14 +15,17 @@ preflight(){
     read -r CURRENT_IP _ _ CURRENT_PORT <<< "${SSH_CONNECTION:-}"
     ipv4 "$CURRENT_IP" || die 'Use an IPv4 SSH session with SSH_CONNECTION preserved'
     [[ ! -e /opt/remnanode && ! -L /opt/remnanode ]] || die '/opt/remnanode already exists'
-    [[ $(df -Pk / | awk 'END{print $4}') -gt 5242880 ]] || die 'Need 5 GiB free on /'
+    check_space
     if command -v docker >/dev/null; then
         docker compose version
         local existing
         existing=$(docker ps -aq)
         [[ -z $existing ]] || die 'Existing containers detected'
     fi
-    if command -v ufw >/dev/null; then check_ufw; fi
+    if [[ $resume == yes ]]; then
+        docker compose version
+        [[ ! -e /run/reboot-required ]] || die 'Reboot first'
+    elif command -v ufw >/dev/null; then check_ufw; fi
 }
 allocate_swap(){
     # GNU dd: excl is a conversion flag. Never truncate an existing path.
@@ -33,6 +45,7 @@ prepare_system(){
     fi
 }
 configure_swap(){
+    check_space
     local path=/swapfile
     if grep -q '^SwapTotal: *0 ' /proc/meminfo && [[ ! -e $path && ! -L $path ]] &&
         ! grep -Eq '^[[:space:]]*[^#[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+swap[[:space:]]' /etc/fstab &&

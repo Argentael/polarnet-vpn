@@ -2,7 +2,7 @@
 set -eu
 cd "$(dirname "$0")"
 for f in *.sh deployment/*/*.sh; do bash -n "$f"; done
-ru=$(printf '1\n\n\n192.0.2.10\nru.example.com\n\n\n' | bash install.sh)
+ru=$(printf '1\n\n\n192.0.2.10\nru02.example.com.\n\n\n\n' | bash install.sh)
 echo "$ru"
 grep -Eq '443/tcp +any +POLARNET RU' <<< "$ru"
 eu=$(printf '2\n99999\n22\n192.0.2.1\n256.0.0.1\n192.0.2.2\n22\n443\n3333\n8443\n192.0.2.3\n' | bash install.sh --dry-run 2>&1)
@@ -14,8 +14,11 @@ if bash install.sh </dev/null 2>/dev/null; then exit 1; fi
 grep -q '80/tcp .*Caddy' <<< "$ru"
 grep -q '127.0.0.1:9443' <<< "$ru"
 if grep -Eq '80/tcp|127.0.0.1:9443' <<< "$eu"; then exit 1; fi
-retry=$(printf '1\n\n\n192.0.2.10\nhttps://bad\nRU.example.com\n80\n443\n2222\n9443\n2222\n443\n' | bash install.sh 2>&1)
+retry=$(printf '1\n\n\n192.0.2.10\nhttps://bad\nRU.example.com\n80\n443\n2222\n9443\n2222\n443\n443\n8443\n' | bash install.sh 2>&1)
 grep -q 'Invalid domain' <<< "$retry"
 grep -q 'ru.example.com' <<< "$retry"
 [[ $(grep -c 'reserved for Caddy' <<< "$retry") == 2 ]]
+grep -q '8443/tcp .*RU Local' <<< "$ru"
+grep -q 'LOCAL port conflicts' <<< "$retry"
+if sh install.sh > /dev/null 2>&1; then exit 1; fi
 echo 'Menu tests passed'

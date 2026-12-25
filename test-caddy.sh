@@ -10,10 +10,12 @@ die(){ exit 1; }
 for bad in localhost 'a..org' '-a.org' 'a-.org' 'a.org:443' '127.0.0.1' 'a.org{}'; do
     if valid_domain "$bad"; then exit 1; fi
 done
-getent(){ return 0; }
+getent(){ echo "192.0.2.1 STREAM example"; }
+ip(){ echo "1: eth0 inet ${address:-192.0.2.1}/24"; }
 ss(){ if [[ $* == *":${busy:-none}" ]]; then echo LISTEN; fi; }
 SITE_DOMAIN=ru.example.com VPN_PORT=443 NODE_PORT=2222
 check_site
+if (address=192.0.2.2 check_site); then exit 1; fi
 for busy in 80 9443; do
     if (check_site); then exit 1; fi
 done
@@ -22,11 +24,14 @@ for profile in ru eu; do
     mkdir "$profile"
     (
         cd "$profile"
-        if [[ $profile == eu ]]; then SITE_DOMAIN=''; fi
+        plugins=yes
+        if [[ $profile == eu ]]; then SITE_DOMAIN=''; plugins=no; fi
         node_secret=dummy
         source <(declare -f deploy_node | sed 's|/opt/remnanode|node|g')
         deploy_node
         grep -q 'up -d' calls
+        grep -q 'soft: 1048576' compose.yaml
+        if [[ $plugins == yes ]]; then grep -q NET_ADMIN compose.yaml; else ! grep -q NET_ADMIN compose.yaml || exit 1; fi
         if [[ $profile == ru ]]; then
             grep -q 'caddy validate' calls
             grep -q 'bind 127.0.0.1' Caddyfile
