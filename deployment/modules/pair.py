@@ -86,7 +86,7 @@ def check_link(server, stream, eu, ip, inbound):
 
 def build(bridge, exit_config, ru, eu, num, existing_ip=None):
     bridge, exit_config = copy.deepcopy((bridge, exit_config))
-    proxy, local, out = "PROXY-" + num, "LOCAL-" + num, "EXIT-" + num
+    transit, local, out = "TRANSIT-" + num, "LOCAL-" + num, "EXIT"
     require(len(exit_config["inbounds"]) == 1 and len(bridge["inbounds"]) == 2,
             "Expected two RU inbounds and one exit inbound")
     inbound = exit_config["inbounds"][0]
@@ -103,6 +103,8 @@ def build(bridge, exit_config, ru, eu, num, existing_ip=None):
     links = [v for v in bridge["outbounds"] if v["protocol"] == "vless"]
     require(len(links) == 1, "Expected one VLESS bridge outbound")
     link = links[0]
+    require(not any(v is not link and v["tag"] == out for v in bridge["outbounds"]),
+            "EXIT is already used by another outbound")
     old_link = link["tag"]
     link["tag"] = out
     settings = link["settings"]
@@ -135,18 +137,21 @@ def build(bridge, exit_config, ru, eu, num, existing_ip=None):
         rule = matches[0]
         dest = rule["outboundTag"]
         require(dest in (old_link, "DIRECT"), "Unexpected bridge route")
-        tag = proxy if dest == old_link else local
-        rule.update(inboundTag=[tag], outboundTag=out if tag == proxy else "DIRECT")
+        tag = transit if dest == old_link else local
+        rule.update(inboundTag=[tag], outboundTag=out if tag == transit else "DIRECT")
         reality, _, _ = rotate(entry, "raw", tag)
         reality.update(target="127.0.0.1:9443", serverNames=[ru], xver=0)
         ports[tag] = entry["port"]
+    for rule in rules:
+        if rule.get("outboundTag") == old_link:
+            rule["outboundTag"] = out
     require(len(set(ports.values())) == 2 and any(
         v["tag"] == "DIRECT" and v["protocol"] == "freedom" for v in bridge["outbounds"]),
-        "Check LOCAL and PROXY routes and ports")
-    return bridge, exit_config, [(proxy, ports[proxy]), (local, ports[local])]
+        "Check LOCAL and TRANSIT routes and ports")
+    return bridge, exit_config, [(transit, ports[transit]), (local, ports[local])]
 
 
-def check_free(api, nodes, profiles, hosts, ips, reuse):
+def check_free(api, nodes, profiles, ips, reuse):
     current = api.request("config-profiles")["configProfiles"]
     names = {p["name"].casefold() for p in profiles}
     tags = {i["tag"] for p in profiles for i in p["config"]["inbounds"]}
@@ -167,9 +172,8 @@ def check_free(api, nodes, profiles, hosts, ips, reuse):
             "Node name or address already registered")
     for existing in api.request("hosts"):
         require(not reuse or reuse["uuid"] not in (existing.get("nodes") or []), "RU node has linked Hosts")
-        require(existing["address"].lower() not in endpoints and all(
-            existing["remark"].casefold() != h["remark"].casefold() for h in hosts),
-            "Host remark or address already registered")
+        require(existing["address"].lower() not in endpoints, "Host address already registered")
+
 
 
 def snapshot(node):
@@ -178,8 +182,8 @@ def snapshot(node):
             cfg.get("activeConfigProfileUuid"), sorted(i["uuid"] for i in cfg.get("activeInbounds", [])))
 
 
-def host_fields(code, endpoints, ru, num, existing):
-    used = {h["remark"].casefold() for h in existing}
+def host_fields(code, endpoints, ru):
+    used = set()
     hosts = []
     for country, (_, port) in zip((code, "RU"), endpoints):
         city = field(country + " city (English)", {"RU": "Moscow", "IT": "Milan"}.get(country, ""),
@@ -189,8 +193,8 @@ def host_fields(code, endpoints, ru, num, existing):
         bold = "".join(chr(0x1D400 + ord(c)-65) if c.isupper() else
                        chr(0x1D41A + ord(c)-97) if c.islower() else c for c in city)
         label = f"{flag} 𝐏𝐨𝐥𝐚𝐫𝐧𝐞𝐭 | {bold}"
-        if label.casefold() in used:
-            label += " " + num
+        if country == "RU":
+            label += " · 𝐑𝐔 𝐎𝐧𝐥𝐲"
         remark = field(country + " host label", label, str,
                        lambda v: v.isprintable() and 1 <= len(v) <= 100 and v.casefold() not in used,
                        "Label already used or invalid. Enter a unique label up to 100 characters.")
@@ -222,15 +226,23 @@ def prepare(api, attach):
     match = re.fullmatch(r"ru([0-9]{2,4})(\..+)", ru)
     taken = {p["name"].casefold() for p in templates}
     tags = {i["tag"] for p in templates for i in p["inbounds"]}
-    names = {n["name"].casefold() for n in registered}
+    names = {n["name"].casefold() for n in registered if n is not reuse}
 
     def free(n):
         return (re.fullmatch("[0-9]{2,4}", n) and int(n) and
-                (reuse or f"ru-{n}" not in names) and f"ru bridge {n}" not in taken
-                and not tags.intersection({"PROXY-"+n, "LOCAL-"+n})
-                and (attach or (f"eu exit {n}" not in taken and "EU-IN-"+n not in tags)))
+                not names.intersection({f"ru-{n}", f"ru-node-{n}", f"ru{n}"})
+                and not taken.intersection({f"ru bridge {n}", f"ru-entry-{n}"})
+                and not tags.intersection({"PROXY-"+n, "TRANSIT-"+n, "LOCAL-"+n})
+                and (attach or (not taken.intersection({f"eu exit {n}", f"eu-exit-{n}"}) and "EU-IN-"+n not in tags)))
 
-    num = field("Pair number", match[1] if match else "", lambda s: s.zfill(2), free,
+    preferred = str(int(match[1])).zfill(2) if match else ""
+    suggested = preferred if free(preferred) else next(
+        (f"{i:02d}" for i in range(1, 10000) if free(f"{i:02d}")), None)
+    require(suggested, "No available pair numbers")
+    if preferred and preferred != suggested:
+        print("  Number", preferred, "is taken. Suggested free number:", suggested)
+    num = field("Pair number", suggested,
+                lambda s: str(int(s)).zfill(2) if re.fullmatch("[0-9]{1,4}", s) else "", free,
                 "Invalid or occupied number. Choose another number from 01 to 9999.")
     if attach:
         selected, exit_tpl = choose_exit(api, templates)
@@ -258,10 +270,10 @@ def prepare(api, attach):
             print("  [!]", str(exc) if isinstance(exc, Problem) else "Incompatible template format")
             if not yes("Choose templates again?"):
                 raise Problem("Cancelled before writing") from None
-    profiles = [dict(name="RU Bridge " + num, config=b)]
+    profiles = [dict(name="RU-ENTRY-" + num, config=b)]
     machines = [("RU", ru)]
     if not attach:
-        profiles.append(dict(name="EU Exit " + num, config=e))
+        profiles.append(dict(name="EU-EXIT-" + num, config=e))
         machines.append((code, eu))
         ips.append(exit_ip)
     nodes = []
@@ -271,7 +283,7 @@ def prepare(api, attach):
         else:
             port = number(country + " API port", "2222", 1, 65535)
             nodes.append(dict(name=f"{country}-{num}", address=address, port=port, countryCode=country))
-    hosts = host_fields(code, endpoints, ru, num, existing_hosts)
+    hosts = host_fields(code, endpoints, ru)
     for node, profile, ip in zip(nodes, profiles, ips):
         print(" ", safe(node["name"]), node["address"], ip, "API", node["port"], "/", profile["name"])
         for entry in profile["config"]["inbounds"]:
@@ -288,7 +300,7 @@ def prepare(api, attach):
     if not yes(f"Create {count} new objects{action}?"):
         raise Problem("Cancelled before writing")
     require(resolve(ru) == ips[0] and resolve(eu) == exit_ip, "DNS changed")
-    check_free(api, nodes, profiles, hosts, ips, reuse)
+    check_free(api, nodes, profiles, ips, reuse)
     return profiles, nodes, hosts, endpoints, reuse
 
 

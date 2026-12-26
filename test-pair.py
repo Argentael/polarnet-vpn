@@ -70,6 +70,10 @@ class PairTest(unittest.TestCase):
         self.assertEqual(api.profiles[:2], orig)
         self.assertEqual([r for r, _ in api.writes], ["config-profiles"]*2 + ["nodes"]*2 + ["hosts"]*2)
         ru, eu, it, bridge, proxy, local = [p for _, p in api.writes]
+        self.assertEqual([ru["name"], eu["name"]], ["RU-ENTRY-02", "EU-EXIT-02"])
+        self.assertEqual(local["remark"], "🇷🇺 𝐏𝐨𝐥𝐚𝐫𝐧𝐞𝐭 | 𝐌𝐨𝐬𝐜𝐨𝐰 · 𝐑𝐔 𝐎𝐧𝐥𝐲")
+        self.assertEqual([i["tag"] for i in ru["config"]["inbounds"]], ["LOCAL-02", "TRANSIT-02"])
+        self.assertEqual(ru["config"]["routing"]["rules"][1]["inboundTag"], ["TRANSIT-02"])
         self.assertEqual([it["address"], bridge["address"]], ["it02.example.org", "ru02.example.org"])
         self.assertEqual(proxy["address"], bridge["address"])
         self.assertEqual([proxy["port"], local["port"]], [443, 8443])
@@ -174,12 +178,23 @@ class PairTest(unittest.TestCase):
             pair.provision(api, attach=True)
         self.assertFalse(api.writes)
 
-    def test_city_collision(self):
+    def test_shared_city_labels(self):
+        api = Fake()
+        orig = api.request
         label = "🇮🇹 𝐏𝐨𝐥𝐚𝐫𝐧𝐞𝐭 | 𝐌𝐢𝐥𝐚𝐧"
-        with patch("builtins.input", side_effect=["", "", "", "Manual"]):
-            hosts = pair.host_fields("IT", [("proxy", 443), ("local", 8443)], "ru.example.org",
-                                     "02", [dict(remark=label)])
-        self.assertEqual([h["remark"] for h in hosts], [label + " 02", "Manual"])
+        def request(route, payload=None):
+            if route == "hosts" and not payload:
+                return [dict(remark=label, address="ru01.example.org")]
+            return orig(route, payload)
+        api.request = request
+        self.flow(api)
+        self.assertEqual(api.writes[4][1]["remark"], label)
+
+    def test_free_number(self):
+        api = Fake()
+        api.profiles.extend(dict(name=name, inbounds=[]) for name in ("RU-ENTRY-01", "RU Bridge 02"))
+        self.flow(api)
+        self.assertEqual(api.writes[0][1]["name"], "RU-ENTRY-03")
 
     def test_cancel(self):
         api = Fake()
