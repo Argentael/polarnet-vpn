@@ -8,8 +8,9 @@ read_secret(){
     done
 }
 deploy_node(){
-    mkdir -m 700 /opt/remnanode
-    cd /opt/remnanode
+    local stage
+    stage=$(mktemp -d /opt/.polarnet-node.XXXXXXXX)
+    cd "$stage"
     (umask 077; printf 'NODE_PORT=%s\nSECRET_KEY=%s\n' "$NODE_PORT" "$node_secret" > .env)
     unset node_secret
     cat > compose.yaml <<'YAML'
@@ -38,6 +39,29 @@ YAML
     fi
     if [[ -n $SITE_DOMAIN ]]; then
         write_site
+    fi
+    if [[ -n ${checkpoint:-} ]]; then
+        deployment_hash > "$checkpoint/deploy.tmp"
+        mv "$checkpoint/deploy.tmp" "$checkpoint/deploy.sha256"
+    fi
+    [[ ! -e /opt/remnanode && ! -L /opt/remnanode ]] || die 'Deployment path already exists'
+    mv -T -- "$stage" /opt/remnanode
+    cd /opt/remnanode
+    start_node
+}
+deployment_hash(){
+    local files=(compose.yaml .env)
+    if [[ -f Caddyfile ]]; then files+=(Caddyfile site/index.html); fi
+    sha256sum "${files[@]}"
+}
+check_deployment(){
+    local current
+    [[ -d /opt/remnanode && ! -L /opt/remnanode ]] || die 'Missing original deployment'
+    current=$(cd /opt/remnanode && deployment_hash) || die 'Incomplete node files'
+    [[ $current == "$(cat "$checkpoint/deploy.sha256")" ]] || die 'Deployment changed; inspect it first'
+}
+start_node(){
+    if [[ -n $SITE_DOMAIN ]]; then
         docker compose -f compose.yaml run --rm --no-deps caddy caddy validate --config /etc/caddy/Caddyfile
     fi
     docker compose -f compose.yaml config --quiet

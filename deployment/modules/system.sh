@@ -14,6 +14,11 @@ preflight(){
     [[ $ID == ubuntu && $VERSION_ID == 24.04 && -d /run/systemd/system ]] || die 'Requires Ubuntu 24.04 with systemd'
     read -r CURRENT_IP _ _ CURRENT_PORT <<< "${SSH_CONNECTION:-}"
     ipv4 "$CURRENT_IP" || die 'Use an IPv4 SSH session with SSH_CONNECTION preserved'
+    if [[ $resume == yes && -f $checkpoint/deploy.sha256 && -f $checkpoint/confirmed && -d /opt/remnanode ]]; then
+        [[ ! -e /run/reboot-required ]] || die 'Reboot first'
+        check_deployment
+        return
+    fi
     [[ ! -e /opt/remnanode && ! -L /opt/remnanode ]] || die '/opt/remnanode already exists'
     check_space
     if command -v docker >/dev/null; then

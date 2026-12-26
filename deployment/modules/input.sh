@@ -33,8 +33,8 @@ collect_input(){
     while :; do
         read -rp "  ${purple}>${reset} Select profile: " choice || die 'Input ended'
         case $choice in
-            1|01) source ./deployment/profiles/ru-bridge.sh; break ;;
-            2|02) source ./deployment/profiles/eu-exit.sh; break ;;
+            1|01) choice=1; source ./deployment/profiles/ru-bridge.sh; break ;;
+            2|02) choice=2; source ./deployment/profiles/eu-exit.sh; break ;;
             0) hint 'Cancelled.'; exit 0 ;;
             *) alert 'Choose 1, 2 or 0.' ;;
         esac

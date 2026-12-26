@@ -45,3 +45,5 @@ done
 main_menu <<< $'7\n6' >/dev/null 2>&1
 [[ $choice == --attach ]]
 echo 'Menu tests passed'
+padded=$(printf '01\n\n\n192.0.2.10\nru02.example.com.\n\n\n\n' | bash install.sh)
+[[ $ru == "$padded" ]]

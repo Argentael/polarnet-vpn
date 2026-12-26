@@ -27,8 +27,15 @@ for profile in ru eu; do
         plugins=yes
         if [[ $profile == eu ]]; then SITE_DOMAIN=''; plugins=no; fi
         node_secret=dummy
-        source <(declare -f deploy_node | sed 's|/opt/remnanode|node|g')
+        checkpoint=$tmp/$profile/checkpoint
+        mkdir "$checkpoint"
+        source <(declare -f deploy_node check_deployment | sed "s|/opt/|$tmp/$profile/|g")
         deploy_node
+        check_deployment
+        echo changed >> compose.yaml
+        if (check_deployment); then exit 1; fi
+        sed -i '$d' compose.yaml
+        check_deployment
         grep -q 'up -d' calls
         grep -q 'soft: 1048576' compose.yaml
         if [[ $plugins == yes ]]; then grep -q NET_ADMIN compose.yaml; else ! grep -q NET_ADMIN compose.yaml || exit 1; fi

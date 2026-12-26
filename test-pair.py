@@ -80,7 +80,9 @@ class PairTest(unittest.TestCase):
         self.assertEqual(proxy["nodes"], local["nodes"])
         self.assertEqual(proxy["inbound"]["configProfileInboundUuid"], bridge["configProfile"]["activeInbounds"][1])
         link = ru["config"]["outbounds"][1]
-        self.assertEqual(link["settings"]["vnext"][0]["address"], it["address"])
+        self.assertEqual(link["settings"]["address"], it["address"])
+        self.assertNotIn("vnext", link["settings"])
+        self.assertEqual(link["settings"]["id"], orig[0]["config"]["outbounds"][1]["settings"]["vnext"][0]["users"][0]["id"])
         self.assertEqual(link["tag"], ru["config"]["routing"]["rules"][1]["outboundTag"])
         params = [i["streamSettings"]["realitySettings"] for p in (ru, eu) for i in p["config"]["inbounds"]]
         for field in ("shortIds", "privateKey"):
@@ -208,6 +210,69 @@ class PairTest(unittest.TestCase):
         with self.assertRaises(pair.Problem):
             self.flow(api)
         self.assertFalse(api.writes)
+
+
+    def test_ports(self):
+        for ports, exit_port in [([443, 2222], 443), ([80, 8443], 443), ([443, 8443], 2222)]:
+            with self.assertRaises(pair.Problem):
+                pair.validate_ports([dict(port=2222)]*2, list(enumerate(ports)), exit_port)
+        with patch("builtins.input", side_effect=["443,8444", "q"]), self.assertRaises(pair.Problem):
+            pair.confirm_firewall([dict(port=2222)], [("t",443), ("l",8443)], 443)
+
+    def test_ufw(self):
+        dns = {"ru.example.org": "192.0.2.1", "eu.example.org": "192.0.2.2"}
+        status = """Status: active
+2222/tcp ALLOW IN 192.0.2.3 # POLARNET Panel API
+443/tcp ALLOW IN Anywhere # POLARNET RU Bridge
+8443/tcp ALLOW IN Anywhere # POLARNET RU Local
+443/tcp (v6) ALLOW IN Anywhere (v6) # POLARNET RU Bridge
+"""
+        with patch.object(pair.shutil, "which", return_value=True), patch.object(pair.os, "geteuid", return_value=0), patch.object(
+                panel, "local_addresses", return_value={"192.0.2.1"}), patch.object(
+                pair.subprocess, "check_output", return_value=status), patch("builtins.input", return_value="443"):
+            pair.confirm_firewall([dict(port=2222)], [("t",443), ("l",8443)], 443, dns)
+            with self.assertRaises(pair.Problem):
+                pair.confirm_firewall([dict(port=2222)], [("t",443), ("l",8444)], 443, dns)
+
+    def test_unconfirmed_writes(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        for fail_at in range(1, 7):
+            with self.subTest(fail_at=fail_at), TemporaryDirectory() as tmp:
+                api = Fake()
+                api.host, api.port = "example.org", 443
+                original = api.request
+                records = {"hosts": [], "nodes": []}
+
+                def request(route, payload=None):
+                    if payload is None and route in records:
+                        return records[route]
+                    result = original(route, payload)
+                    if payload is not None:
+                        if route in records:
+                            row = copy.deepcopy(payload)
+                            if route == "nodes":
+                                cfg = row["configProfile"]
+                                cfg["activeInbounds"] = [dict(uuid=u) for u in cfg["activeInbounds"]]
+                            records[route].append(dict(row, **result))
+                        if len(api.writes) == fail_at:
+                            raise TimeoutError
+                    return result
+
+                api.request = request
+                path = Path(tmp) / "pending.json"
+                answers = ["ru02.example.org", "", "", "", "1", "2", "", "", "", "", "", "", "y"]
+                with patch.object(pair, "resolve", side_effect=lambda d: d[:2]), patch.object(
+                        panel, "resolve", side_effect=lambda d: d[:2]), redirect_stdout(StringIO()):
+                    with pair.Journal(path) as journal, self.assertRaises(TimeoutError), patch(
+                            "builtins.input", side_effect=answers + ["443,8443", "443"]):
+                        pair.provision(api, journal=journal)
+                    self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+                    with pair.Journal(path) as journal, patch(
+                            "builtins.input", side_effect=["y", "443,8443", "443"]):
+                        pair.provision(api, journal=journal)
+                self.assertEqual(len(api.writes), 6)
+                self.assertFalse(path.exists())
 
 
 if __name__ == "__main__":

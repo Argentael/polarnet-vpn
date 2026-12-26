@@ -1,5 +1,14 @@
 """Provision a bridge with a new or existing exit."""
 import copy
+import subprocess
+import shutil
+import os
+from pathlib import Path
+
+if __package__:
+    from .recovery import Journal, same_object
+else:
+    from recovery import Journal, same_object
 import re
 import secrets
 import sys
@@ -113,6 +122,10 @@ def build(bridge, exit_config, ru, eu, num, existing_ip=None):
         server = settings["vnext"][0]
         require(len(server["users"]) == 1, "Expected one service UUID")
         user = server["users"][0]
+        require(set(settings) == {"vnext"} and set(server) <= {"address", "port", "users"}
+                and not ({"address", "port", "users", "vnext"} & user.keys()),
+                "Unsupported nested VLESS settings; check template")
+        server = link["settings"] = {**user, **{k: v for k, v in server.items() if k != "users"}}
     else:
         user = server = settings
     UUID(user["id"])
@@ -127,6 +140,9 @@ def build(bridge, exit_config, ru, eu, num, existing_ip=None):
         target.update(password=public, shortId=sid, serverName=reality["serverNames"][0])
     else:
         check_link(server, stream, eu, existing_ip, inbound)
+    reality_client = stream["realitySettings"]
+    if "publicKey" in reality_client:
+        reality_client.setdefault("password", reality_client.pop("publicKey"))
     server.update(address=eu, port=inbound["port"])
     ports = {}
     rules = bridge["routing"]["rules"]
@@ -290,6 +306,7 @@ def prepare(api, attach):
             print("    ", entry["tag"], "TCP", entry["port"])
     for host in hosts:
         print("  Host", safe(host["remark"]), host["address"], host["port"])
+    print("  Recovery temporarily stores generated profiles and keys in a private local file (0600).")
     print("  Fresh REALITY keys. Reusing bridge service UUID and exit TLS target.")
     print("  Verify DNS, API access, VPN ports and exit firewall. Squads remain unchanged.")
     if attach:
@@ -297,28 +314,116 @@ def prepare(api, attach):
         print("  Allow", ips[0], "on exit TCP", e["inbounds"][0]["port"], "before testing.")
     count = len(nodes) * 2 + 2 - int(bool(reuse))
     action = f" and reconfigure {safe(reuse['name'])}" if reuse else ""
+    validate_ports(nodes, endpoints, e["inbounds"][0]["port"])
     if not yes(f"Create {count} new objects{action}?"):
         raise Problem("Cancelled before writing")
     require(resolve(ru) == ips[0] and resolve(eu) == exit_ip, "DNS changed")
     check_free(api, nodes, profiles, ips, reuse)
-    return profiles, nodes, hosts, endpoints, reuse
+    return profiles, nodes, hosts, endpoints, reuse, {ru: ips[0], eu: exit_ip}, e["inbounds"][0]["port"]
 
 
-def provision(api, attach=False):
-    while True:
-        try:
-            profiles, nodes, hosts, endpoints, reuse = prepare(api, attach)
-            break
-        except Problem as exc:
-            if str(exc).startswith("Cancelled") or not sys.stdin.isatty():
-                raise
-            print("  [!]", exc)
-            if not yes("Start setup again without writing?"):
-                raise Problem("Cancelled before writing") from None
-    print("  Partial failure: inspect Panel before retrying. No automatic deletion.")
+def validate_ports(nodes, endpoints, exit_port):
+    ports = [p for _, p in endpoints]
+    require(all(type(p) is int and 1 <= p <= 65535 for p in ports + [exit_port]),
+            "Invalid template port")
+    require(not set(ports + [nodes[0]["port"]]).intersection({80, 9443})
+            and nodes[0]["port"] not in ports, "RU ports conflict with API or Caddy")
+    require(len(nodes) == 1 or nodes[1]["port"] != exit_port, "EU API and VPN ports conflict")
+
+
+def local_rules(dns):
+    if not shutil.which("ufw") or not shutil.which("ip") or os.geteuid() != 0:
+        return {}
+    if __package__:
+        from .panel import local_addresses
+    else:
+        from panel import local_addresses
+    local = local_addresses()
+    domains = [d for d, ip in dns.items() if ip in local]
+    if not domains:
+        return {}
+    text = subprocess.check_output(["ufw", "status"], text=True)
+    require(text.startswith("Status: active"), "Local UFW inactive")
+    rules = {}
+    for port, source, role in re.findall(
+            r"^(\d+)/tcp\s+ALLOW(?: IN)?\s+(\S+)\s+# POLARNET (Panel API|RU Bridge|RU Local|EU Exit)\s*$",
+            text, re.M):
+        rules.setdefault(role, set()).add((int(port), source))
+    return {d: rules for d in domains}
+
+
+def confirm_firewall(nodes, endpoints, exit_port, dns=None):
+    validate_ports(nodes, endpoints, exit_port)
+    rules = local_rules(dns) if dns else {}
+    domains = list(dns) if dns else ["RU", "EU"]
+    for idx, (roles, expected) in enumerate([(["RU Bridge", "RU Local"], [p for _, p in endpoints]),
+                                               (["EU Exit"], [exit_port])]):
+        domain = domains[idx]
+        if domain in rules:
+            actual = rules[domain]
+            if idx < len(nodes):
+                require({port for port, _ in actual.get("Panel API", [])} == {nodes[idx]["port"]},
+                        "Local Panel API port mismatch")
+            for role, port in zip(roles, expected):
+                source = dns[domains[0]] if idx else "Anywhere"
+                require((port, source) in actual.get(role, set()), f"Check local UFW rule for {role} TCP {port}")
+            print("  Local UFW ports verified:", domain)
+            continue
+        label = ", ".join(roles)
+        while True:
+            raw = input(f"  {domain} / {label} TCP ports from ufw status (comma separated, q cancels) > ").strip()
+            require(raw.lower() != "q", "Cancelled before writing")
+            if [v.strip() for v in raw.split(",")] == list(map(str, expected)):
+                break
+            print(f"  Expected {expected}. Check the remote firewall or cancel with q.")
+
+
+def provision(api, attach=False, journal=None):
+    if journal and journal.data:
+        data = journal.data
+        require(data["origin"] == [api.host, api.port] and data["attach"] == attach,
+                "Unfinished setup. Use the same Panel and menu " + ("6" if data["attach"] else "5"))
+        plan = data["plan"]
+        print("  Unfinished setup:", *(safe(n["address"]) for n in plan[1]))
+        print("  Recorded writes:", *(safe(k) for k in data["done"]))
+        if plan[4]:
+            print("  Includes replacement of RU profile:", safe(plan[4]["name"]))
+        require(yes("Verify saved objects and continue this setup?"), "Recovery paused")
+    else:
+        while True:
+            try:
+                plan = prepare(api, attach)
+                break
+            except Problem as exc:
+                if str(exc).startswith("Cancelled") or not sys.stdin.isatty():
+                    raise
+                print("  [!]", exc)
+                if not yes("Start setup again without writing?"):
+                    raise Problem("Cancelled before writing") from None
+    profiles, nodes, hosts, endpoints, reuse, dns, exit_port = copy.deepcopy(plan)
+    if journal:
+        confirm_firewall(nodes, endpoints, exit_port, dns)
+        require(all(resolve(d) == ip for d, ip in dns.items()), "DNS changed. Inspect Panel.")
+        if not journal.data:
+            if reuse:
+                saved = {k: reuse[k] for k in ("uuid", "name", "address", "port", "countryCode")}
+                cfg = reuse.get("configProfile") or {}
+                saved["configProfile"] = dict(activeConfigProfileUuid=cfg.get("activeConfigProfileUuid"),
+                                              activeInbounds=[dict(uuid=i["uuid"]) for i in cfg.get("activeInbounds", [])])
+                plan = (*plan[:4], saved, *plan[5:])
+            journal.data = dict(origin=[api.host, api.port], attach=attach, plan=plan, done={})
+            journal.save()
+        print("  Until complete, keep this private recovery file:", journal.path)
+        print("  If interrupted, repeat the same menu action on this machine.")
+
+    def write(route, body, patch=False):
+        if journal:
+            return journal.write(api, route, body, patch)
+        return str(UUID(api.request(route, body, **({"patch": True} if patch else {}))["uuid"]))
+
     for profile, node in zip(profiles, nodes):
         print("  Creating", profile["name"], flush=True)
-        pid = str(UUID(api.request("config-profiles", profile)["uuid"]))
+        pid = write("config-profiles", profile)
         rows = api.request(f"config-profiles/{pid}/inbounds")["inbounds"]
         require({(i["tag"], i["port"]) for i in rows} ==
                 {(i["tag"], i["port"]) for i in profile["config"]["inbounds"]}
@@ -333,21 +438,27 @@ def provision(api, attach=False):
         if node is nodes[0] and reuse:
             uid = str(UUID(reuse["uuid"]))
             current = api.request("nodes/" + uid)
-            require(snapshot(current) == snapshot(reuse) and not current.get("isDisabled"),
-                    "RU node changed during setup. Inspect Panel before retrying.")
             body = dict(uuid=uid, address=node["address"], configProfile=node["configProfile"])
+            require(not current.get("isDisabled") and (snapshot(current) == snapshot(reuse)
+                    or (journal and same_object("nodes", current, node))),
+                    "RU node changed during setup. Inspect Panel before retrying.")
+            require(not any(uid in (h.get("nodes") or []) and not any(
+                same_object("hosts", h, dict(host, nodes=[uid])) for host in hosts)
+                for h in api.request("hosts")), "New Hosts linked to RU. Inspect Panel.")
             print("  Updating", safe(node["name"]), flush=True)
-            require(api.request("nodes", body, patch=True)["uuid"] == uid, "Unexpected updated node")
+            require(write("nodes", body, patch=True) == uid, "Unexpected updated node")
         else:
             print("  Creating", node["name"], flush=True)
-            uid = str(UUID(api.request("nodes", node)["uuid"]))
+            uid = write("nodes", node)
         if node is nodes[0]:
             for host in hosts:
                 host["nodes"] = [uid]
         created.append(dict(node, uuid=uid))
     for host in hosts:
         print("  Creating host", safe(host["remark"]), flush=True)
-        api.request("hosts", host)
+        write("hosts", host)
+    if journal:
+        journal.path.unlink()
     for _ in range(15):
         pending = [n["name"] for n in created if not api.request("nodes/" + n["uuid"])["isConnected"]]
         if not pending:

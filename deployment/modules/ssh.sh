@@ -6,6 +6,6 @@ check_ssh(){
         listeners=$(ss -H -ltn "sport = :$port")
         if [[ $port == "$SSH_PORT" ]]; then
             [[ -n $listeners ]] || die 'SSH listener missing'
-        elif [[ -n $listeners ]]; then die "TCP $port is already used"; fi
+        elif [[ ${1:-} != deployed && -n $listeners ]]; then die "TCP $port is already used"; fi
     done
 }

@@ -6,7 +6,7 @@ fi
 set +x
 set -Eeuo pipefail
 export LC_ALL=C
-readonly POLARNET_VERSION=0.7.3
+readonly POLARNET_VERSION=0.7.4
 die(){ printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 ask(){
     local answer
@@ -77,8 +77,18 @@ if [[ $apply == no ]]; then
     ok 'Preview complete. No system changes made.'
     exit 0
 fi
-check_ssh
+if [[ $resume == yes && -f $checkpoint/deploy.sha256 && -d /opt/remnanode ]]; then check_ssh deployed; else check_ssh; fi
 ask '  Deploy this profile with the firewall rules above?' || exit 0
+if [[ $resume == yes && -f $checkpoint/deploy.sha256 && -d /opt/remnanode ]]; then
+    verify_plan
+    check_deployment
+    cd /opt/remnanode
+    start_node
+    diagnostics
+    clear_plan
+    hint 'Deployment recovered. Use menu 4, 5 or 6 for panel setup.'
+    exit 0
+fi
 if [[ -n $SITE_DOMAIN ]]; then check_site; fi
 if [[ $resume == no ]]; then
     run_step 01 'Swap configuration' configure_swap
@@ -93,13 +103,16 @@ if ask "  Get node key via Panel API?"; then
     auto_panel=yes
     panel_login
     unset node_secret
-    node_secret=$(panel_call key) || die "Keygen failed. Retry with --resume or choose manual setup."
+    while ! node_secret=$(panel_call key); do
+        ask "  Key request failed. Enter Panel URL and token again?" || die "Retry with --resume"
+        panel_login
+    done
 else
     read_secret
 fi
 run_step 06 'Remnawave Node' deploy_node
-clear_plan
 run_step 07 'Local diagnostics' diagnostics
+clear_plan
 if [[ $auto_panel == yes ]]; then
     section 'PANEL' 'NEXT STEP'
     hint '[4] Register now using a profile already configured for this node'

@@ -302,8 +302,10 @@ def main():
         from pathlib import Path
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         sys.modules.setdefault("panel", sys.modules[__name__])
-        from pair import provision
-        provision(api, attach=args.action == "attach")
+        from pair import provision, Journal
+        path = Path.home() / ".polarnet-installer" / "pending.json"
+        with Journal(path) as journal:
+            provision(api, attach=args.action == "attach", journal=journal)
     elif args.action == "key":
         require(not sys.stdout.isatty(), "Secret output must be captured")
         key = api.request("keygen")["secretKey"]

@@ -25,7 +25,7 @@ check_ufw(){
     grep -qx 'IPV6=yes' /etc/default/ufw || die 'Enable UFW IPv6 support first'
 }
 clear_plan(){
-    rm -f "$checkpoint/plan" "$checkpoint/fingerprint" "$checkpoint/confirmed"
+    rm -f "$checkpoint/deploy.sha256" "$checkpoint/plan" "$checkpoint/fingerprint" "$checkpoint/confirmed"
 }
 fingerprint(){
     local added

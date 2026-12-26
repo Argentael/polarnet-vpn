@@ -26,7 +26,7 @@ panel_call(){
         else
             rc=$?
         fi
-        [[ $rc == 77 ]] || return "$rc"
+        [[ $rc == 77 && $1 != key ]] || return "$rc"
         alert 'Panel rejected access. Check URL and token permissions.'
         panel_login >&2
     done

@@ -65,3 +65,12 @@ for action in 0 05 6; do
         6) grep -q '^ACTION attach' out ;;
     esac
 done
+cat > deployment/modules/panel.sh <<'MOCK'
+panel_login(){ read -r panel_token; }
+panel_call(){
+    [[ $panel_token == renewed ]] || return 77
+    if [[ $1 == key ]]; then echo dummy; else echo "RENEWED $1"; fi
+}
+MOCK
+bash install.sh --apply <<< "${inputs}"$'y\ny\nexpired\ny\nrenewed\n5' > out
+grep -q 'RENEWED pair' out
