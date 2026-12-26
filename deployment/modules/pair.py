@@ -226,7 +226,7 @@ def prepare(api, attach):
 
     def free(n):
         return (re.fullmatch("[0-9]{2,4}", n) and int(n) and
-                (reuse or f"ru-node-{n}" not in names) and f"ru bridge {n}" not in taken
+                (reuse or f"ru-{n}" not in names) and f"ru bridge {n}" not in taken
                 and not tags.intersection({"PROXY-"+n, "LOCAL-"+n})
                 and (attach or (f"eu exit {n}" not in taken and "EU-IN-"+n not in tags)))
 
@@ -241,7 +241,7 @@ def prepare(api, attach):
     else:
         code = field("Exit country code", "IT", str.upper,
                      lambda c: re.fullmatch("[A-Z]{2}", c) and c != "RU", "Use a two-letter exit country code")
-        require(f"{code.lower()}-node-{num}" not in names, "Exit name already registered")
+        require(f"{code.lower()}-{num}" not in names, "Exit name already registered")
         occupied = {n["address"].lower() for n in registered + existing_hosts}
         eu, exit_ip = domain_input("New exit domain", code.lower() + num + ru[ru.index("."):],
                                    lambda d, a: a != ip and not occupied.intersection((d, a)))
@@ -270,7 +270,7 @@ def prepare(api, attach):
             nodes.append(dict(name=reuse["name"], address=ru, port=reuse["port"], countryCode="RU"))
         else:
             port = number(country + " API port", "2222", 1, 65535)
-            nodes.append(dict(name=f"{country}-Node-{num}", address=address, port=port, countryCode=country))
+            nodes.append(dict(name=f"{country}-{num}", address=address, port=port, countryCode=country))
     hosts = host_fields(code, endpoints, ru, num, existing_hosts)
     for node, profile, ip in zip(nodes, profiles, ips):
         print(" ", safe(node["name"]), node["address"], ip, "API", node["port"], "/", profile["name"])

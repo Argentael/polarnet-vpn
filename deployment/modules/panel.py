@@ -125,10 +125,18 @@ def select(items, label, describe, multiple=False):
     for i, item in enumerate(items, 1):
         print(f"  [{i:02d}] {safe(describe(item))}")
     while True:
-        answer = ask("Select " + label + (" (comma separated)" if multiple else "") + f" [1-{len(items)}]")
-        parts = re.split("[, ]+", answer)
-        if all(p.isdecimal() and len(p) <= 6 and 1 <= int(p) <= len(items) for p in parts):
-            indices = list(dict.fromkeys(int(p) - 1 for p in parts))
+        hint = " (e.g. 1,2 or 1-2)" if multiple and len(items) > 1 else ""
+        answer = ask("Select " + label + hint + f" [1-{len(items)}]")
+        indices = {}
+        for part in re.split("[, ]+", answer):
+            match = re.fullmatch(r"([0-9]{1,6})(?:-([0-9]{1,6}))?", part)
+            if not match or (not multiple and match[2]):
+                break
+            first, last = int(match[1]), int(match[2] or match[1])
+            if not 1 <= first <= last <= len(items):
+                break
+            indices.update(dict.fromkeys(range(first - 1, last)))
+        else:
             if multiple or len(indices) == 1:
                 return [items[i] for i in indices]
         print("  Select from the list. Ctrl+C cancels.")
@@ -149,10 +157,14 @@ def validate_inbounds(profile, inbounds, site, ports):
                 "Expected a supported TCP transport")
         if site:
             reality = stream.get("realitySettings", {})
-            require(stream.get("security") == "reality" and site in reality.get("serverNames", [])
-                    and reality.get("target", reality.get("dest")) == "127.0.0.1:9443"
-                    and reality.get("xver", 0) == 0,
-                    "RU profile must match this domain and Caddy target 127.0.0.1:9443, xver 0.")
+            names = reality.get("serverNames") or []
+            target = reality.get("target", reality.get("dest"))
+            prefix = f"RU profile {safe(profile['name'])} / {safe(inbound['tag'])}"
+            require(stream.get("security") == "reality", prefix + " requires REALITY.")
+            require(site in names, f"{prefix} has serverNames {safe(names)}. Expected {site}.")
+            require(target == "127.0.0.1:9443",
+                    f"{prefix} targets {safe(target)}. Expected 127.0.0.1:9443.")
+            require(reality.get("xver", 0) == 0, prefix + " requires xver 0.")
 
 
 def options():
@@ -213,17 +225,38 @@ def enroll(api, site, port, ports):
         domain, address = domain_input("Node domain", valid=lambda d, ip: ip in local)
     duplicate(nodes, dict(name="", address=address, port=port))
     duplicate(nodes, dict(name="", address=domain, port=port))
-    name = field("Internal name", domain.split(".")[0].upper(), str,
+    default_name = re.sub(r"^([A-Z]{2})([0-9]+)$", r"\1-\2", domain.split(".")[0].upper())
+    name = field("Node name in Panel", default_name, str,
                  lambda n: 3 <= len(n) <= 30 and n.isprintable() and
                  all(x["name"].casefold() != n.casefold() for x in nodes),
                  "Use an available name of 3..30 characters")
     body = dict(name=name, address=domain, port=port)
     body["countryCode"] = country(address, site)
+    if site:
+        print("  Use a profile already configured for", site)
+        print("  To copy another bridge as a template, use menu 5 (new exit) or 6 (existing exit).")
     while True:
-        profile, = select(profiles, "Config Profile", lambda p: p["name"])
+        profile, = select(profiles, "existing profile", lambda p: p["name"])
         pid = str(UUID(profile["uuid"]))
         rows = api.request(f"config-profiles/{pid}/inbounds")["inbounds"]
-        chosen = select(rows, "Inbound", lambda i:
+        if site:
+            compatible = []
+            for row in rows:
+                try:
+                    validate_inbounds(profile, [row], site, ports)
+                    compatible.append(row)
+                except Problem as exc:
+                    print("  [!]", exc)
+            if not compatible:
+                message = "No compatible RU profile inputs. Use menu 5 or 6 to copy a template."
+                if not sys.stdin.isatty():
+                    raise Problem(message)
+                print("  [!]", message)
+                if yes("Choose a different existing profile?"):
+                    continue
+                raise Problem("Cancelled. Run bash install.sh and choose 5 or 6.")
+            rows = compatible
+        chosen = select(rows, "inbounds", lambda i:
                         f"{i['tag']} / TCP {i['port']} / squads {len(i['activeSquads'])}", True)
         try:
             validate_inbounds(profile, chosen, site, ports)

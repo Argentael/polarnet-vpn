@@ -72,7 +72,7 @@ readonly -a menu_titles=(
     'Install on a fresh VPS'
     'Resume installation'
     'Run diagnostics'
-    'Register one node with an existing profile'
+    'Register with a profile configured for this node'
     'Connect RU Bridge to a new EU Exit'
     'Connect RU Bridge to an existing EU Exit'
 )

@@ -6,7 +6,7 @@ fi
 set +x
 set -Eeuo pipefail
 export LC_ALL=C
-readonly POLARNET_VERSION=0.7.1
+readonly POLARNET_VERSION=0.7.2
 die(){ printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 ask(){
     local answer
@@ -101,7 +101,22 @@ run_step 06 'Remnawave Node' deploy_node
 clear_plan
 run_step 07 'Local diagnostics' diagnostics
 if [[ $auto_panel == yes ]]; then
-    hint 'For menu 4 (single node), answer n. For menus 5 or 6, answer y.'
-    if ask "  Leave unregistered for a new pair or an existing exit?"; then unset panel_token; exit 0; fi
-    register_node
+    section 'PANEL' 'NEXT STEP'
+    hint '[4] Register now using a profile already configured for this node'
+    hint '[5] Create a new RU + EU pair (both servers must be ready)'
+    if [[ -n $SITE_DOMAIN ]]; then
+        hint '[6] Connect this bridge to an existing EU Exit using a template'
+    fi
+    hint '[0] Finish now and register later'
+    while :; do
+        read -rp '  Select action [0] > ' choice || choice=0
+        case $choice in
+            ""|0|00) hint 'Installed. Run bash install.sh later to register.'; break ;;
+            4|04) register_node; break ;;
+            5|05) panel_call pair; break ;;
+            6|06) if [[ -n $SITE_DOMAIN ]]; then panel_call attach; break; fi ;;
+        esac
+        alert 'Choose one of the listed actions.'
+    done
+    unset panel_token
 fi

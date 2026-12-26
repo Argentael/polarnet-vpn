@@ -54,6 +54,19 @@ class Enrollment(unittest.TestCase):
     def test_ru(self):
         self.run_flow(Api(True), "ru02.example.com", "1,2")
 
+    def test_range(self):
+        self.run_flow(Api(True), "ru02.example.com", "1-2")
+        with patch("builtins.input", side_effect=["2-1", "1-999999", "01-02,2"]):
+            self.assertEqual(p.select(["a", "b"], "inbounds", str, True), ["a", "b"])
+
+    def test_default_name(self):
+        api = Api(True)
+        with patch("builtins.input", side_effect=["", "n", "", "1", "1-2", "n", "y"]), patch.object(
+                p, "local_addresses", return_value={"192.0.2.1"}), patch.object(
+                p, "resolve", return_value="192.0.2.1"):
+            p.enroll(api, "ru02.example.com", 2222, [443, 8443])
+        self.assertEqual(api.writes[0]["name"], "RU-02")
+
     def test_eu(self):
         api = Api(False)
         self.run_flow(api, extras=["y", "eu,exit", "test", "", "", "y", "25", "1", "90"])

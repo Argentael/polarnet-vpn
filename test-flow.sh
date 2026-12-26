@@ -48,12 +48,20 @@ awk '/INSTALLATION PLAN/{p=NR} /PREPARED upgrade=no/{a=NR} /SELECT DEPLOYMENT/{b
 echo 'Installer flow tests passed'
 cat > deployment/modules/panel.sh <<'MOCK'
 panel_login(){ echo LOGIN; }
-panel_call(){ [[ $1 == key ]] && echo dummy; }
+panel_call(){ if [[ $1 == key ]]; then echo dummy; else echo "ACTION $1"; fi; }
 register_node(){ [[ $node_secret == dummy ]] && echo "REGISTER $PROFILE_NAME $NODE_PORT $VPN_PORT"; }
 MOCK
 for plan in "$inputs" $'y\nn\n2\n\n\n192.0.2.10\n\n\n192.0.2.11\nn\n'; do
-    bash install.sh --apply <<< "${plan}"$'y\ny' > out
+    bash install.sh --apply <<< "${plan}"$'y\ny\n4' > out
     grep -q '^LOGIN' out
     grep -Eq '^REGISTER (RU Bridge|EU Exit) 2222 443$' out
 done
 echo 'API flow tests passed'
+for action in 0 05 6; do
+    bash install.sh --apply <<< "${inputs}"$'y\ny\n'"$action" > out
+    case $action in
+        0) ! grep -Eq '^(REGISTER|ACTION)' out || exit 1 ;;
+        05) grep -q '^ACTION pair' out ;;
+        6) grep -q '^ACTION attach' out ;;
+    esac
+done
